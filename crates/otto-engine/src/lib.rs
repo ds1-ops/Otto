@@ -191,6 +191,13 @@ impl Engine {
         }
     }
 
+    /// An engine over a project that is only going to be read -- drawing it on a worker
+    /// thread, say. It has no history and no file behind it; applying a command to it
+    /// would work, but the result goes nowhere.
+    pub fn of(project: Project) -> Self {
+        Engine { project, ..Engine::new() }
+    }
+
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()
     }

@@ -112,6 +112,7 @@ pub enum Message {
     CellInput(String),
     CellSubmit,
     GridScrolled(scrollable::Viewport),
+    Rendered { revision: u64, stats: u64, drawn: Box<Option<RenderedGraph>> },
     GridScrolledX(scrollable::Viewport),
     PlottedScrolled(scrollable::Viewport),
     GridPaste(Option<String>),
@@ -220,6 +221,10 @@ pub struct Plotted {
 pub const GRAPH_SCROLL: &str = "graph-scroll";
 pub const PLOTTED_SCROLL: &str = "plotted-scroll";
 
+/// What a worker thread hands back: the graph it drew, its coloured data sets, and either
+/// the SVG with the figure size in points or why it could not be drawn.
+pub type RenderedGraph = (String, Vec<String>, Result<(String, f64, f64, f64), String>);
+
 /// A rendered graph: SVG and figure size in points.
 pub struct Sheet {
     pub handle: svg::Handle,
@@ -265,6 +270,10 @@ pub struct App {
     /// here is at its default, so only what was changed is remembered.
     pub sections: HashMap<&'static str, bool>,
     pub plotted: Option<Plotted>,
+    /// The graph the window wants drawn, and the data and statistics it should show; and
+    /// the one a worker is drawing right now, if any.
+    wanted: Option<(String, u64, u64)>,
+    rendering: Option<(String, u64, u64)>,
     /// Scroll position of the plotted table, and its viewport height once a scroll has
     /// reported one. `None` means the height is not known yet and every row is drawn.
     pub plotted_scroll: f32,
@@ -324,6 +333,8 @@ impl App {
             drafts: HashMap::new(),
             collapsed: [false; 3],
             plotted: None,
+            wanted: None,
+            rendering: None,
             plotted_scroll: 0.0,
             plotted_view_h: None,
             modifiers: keyboard::Modifiers::default(),
@@ -494,31 +505,93 @@ impl App {
         let stats = otto_r::generation();
         self.refresh_reports(stats);
         self.refresh_sets();
+        // Drawing happens off this thread (see `take_render`), so a graph of any size
+        // cannot hold up the window; what is on screen stays until the new one arrives.
         if let View::Graph(id) = &self.engine.view {
             let outdated = self.preview.as_ref().is_none_or(|p| p.graph_id != *id || p.revision != self.engine.revision || p.stats != stats);
             if outdated {
-                let rendered = self.engine.render_graph(id);
-                // The colored data sets come out of the same render: distilling the table
-                // a second time just to list them was the third pass over the data.
-                let sets = rendered.as_ref().map(|r| r.data.color_groups().to_vec()).unwrap_or_default();
-                let result = rendered
-                    .map(|r| Sheet {
-                        handle: svg::Handle::from_memory(r.svg().into_bytes()),
-                        width: r.scene.width as f32,
-                        height: r.scene.height as f32,
-                        stats_height: r.scene.stats_height as f32,
-                    })
-                    .map_err(|e| e.to_string());
-                // Brackets grow the figure upward: keep the graph itself in view.
-                let height = |p: &Preview| p.result.as_ref().map(|s| s.height).ok();
-                let before = self.preview.as_ref().filter(|p| p.graph_id == *id).and_then(height);
-                let new = Preview { graph_id: id.clone(), sets, revision: self.engine.revision, stats, result };
-                if before != height(&new) {
-                    self.snap_graph = true;
-                }
-                self.preview = Some(new);
+                self.wanted = Some((id.clone(), self.engine.revision, stats));
             }
         }
+    }
+
+    /// The render this change asked for, as a job for a worker thread, or nothing when the
+    /// graph on screen is already the current one. One at a time: a render still running
+    /// is left to finish and the answer thrown away, because `wanted` has moved on.
+    fn take_render(&mut self) -> Task<Message> {
+        let Some((id, revision, stats)) = self.wanted.take() else { return Task::none() };
+        if self.rendering.as_ref() == Some(&(id.clone(), revision, stats)) {
+            return Task::none();
+        }
+        self.rendering = Some((id.clone(), revision, stats));
+        // The project is cheap to clone -- the rows are shared -- so the worker gets its
+        // own and the window is free to carry on changing this one.
+        let project = self.engine.project.clone();
+        Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || {
+                    // A fresh thread asks R to wait for its answers; on this one it must
+                    // behave as the window does and come back at once with what it has,
+                    // leaving the result to arrive later and ask for another draw.
+                    otto_r::set_background(true);
+                    let engine = otto_engine::Engine::of(project);
+                    let rendered = engine.render_graph(&id);
+                    // The coloured data sets come out of the same render: distilling the
+                    // table a second time just to list them was another pass over the data.
+                    let sets = rendered.as_ref().map(|r| r.data.color_groups().to_vec()).unwrap_or_default();
+                    let drawn = rendered.map(|r| (r.svg(), r.scene.width, r.scene.height, r.scene.stats_height)).map_err(|e| e.to_string());
+                    (id, sets, drawn)
+                })
+                .await
+            },
+            move |joined| Message::Rendered { revision, stats, drawn: Box::new(joined.ok()) },
+        )
+    }
+
+    /// Draws the graph the window is waiting for on this thread and takes the result, for
+    /// callers with no iced runtime to run the task on -- the tests, which drive `update`
+    /// directly and then look at what the view would show.
+    pub fn draw_pending(&mut self) {
+        // Either a render not yet handed out, or the one `update` just handed to a task
+        // that is never going to run here.
+        let Some((id, revision, stats)) = self.wanted.take().or_else(|| self.rendering.clone()) else { return };
+        self.rendering = Some((id.clone(), revision, stats));
+        let rendered = self.engine.render_graph(&id);
+        let sets = rendered.as_ref().map(|r| r.data.color_groups().to_vec()).unwrap_or_default();
+        let drawn = rendered.map(|r| (r.svg(), r.scene.width, r.scene.height, r.scene.stats_height)).map_err(|e| e.to_string());
+        self.finish_render(revision, stats, Some((id, sets, drawn)));
+    }
+
+    /// Feeds in an answer as if a worker had sent it, so a test can check that one the
+    /// data has moved past is dropped.
+    #[doc(hidden)]
+    pub fn update_rendered_for_test(&mut self, revision: u64, stats: u64) {
+        let drawn = self.rendering.clone().map(|(id, _, _)| (id, Vec::new(), Err("stale".to_string())));
+        self.finish_render(revision, stats, drawn);
+    }
+
+    /// A finished render. It is dropped unless it is still the graph being waited for:
+    /// the data may have changed again while it was being drawn.
+    fn finish_render(&mut self, revision: u64, stats: u64, drawn: Option<RenderedGraph>) {
+        if self.rendering.as_ref().is_some_and(|&(_, r, s)| r != revision || s != stats) {
+            return;
+        }
+        self.rendering = None;
+        let Some((id, sets, drawn)) = drawn else { return };
+        let result = drawn.map(|(svg, w, h, stats_height)| Sheet {
+            handle: svg::Handle::from_memory(svg.into_bytes()),
+            width: w as f32,
+            height: h as f32,
+            stats_height: stats_height as f32,
+        });
+        // Brackets grow the figure upward: keep the graph itself in view.
+        let height = |p: &Preview| p.result.as_ref().map(|s| s.height).ok();
+        let before = self.preview.as_ref().filter(|p| p.graph_id == id).and_then(height);
+        let new = Preview { graph_id: id, sets, revision, stats, result };
+        if before != height(&new) {
+            self.snap_graph = true;
+        }
+        self.preview = Some(new);
     }
 
     /// Recomputes [`Reports`] for the analyses the current view shows, if the project has
@@ -737,7 +810,8 @@ impl App {
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
-        let task = self.handle(message);
+        let handled = self.handle(message);
+        let task = Task::batch([handled, self.take_render()]);
         if std::mem::take(&mut self.snap_graph) {
             // Pin the sheet to its bottom: the graph stays put while brackets extend upward.
             let snap = operation::snap_to(GRAPH_SCROLL, scrollable::RelativeOffset { x: None, y: Some(1.0) });
@@ -1161,6 +1235,10 @@ impl App {
             Message::GridScrolled(v) => {
                 self.grid.scroll_y = v.absolute_offset().y;
                 self.grid.view_h = v.bounds().height;
+                Task::none()
+            }
+            Message::Rendered { revision, stats, drawn } => {
+                self.finish_render(revision, stats, *drawn);
                 Task::none()
             }
             Message::GridScrolledX(v) => {
