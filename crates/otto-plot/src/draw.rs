@@ -3,6 +3,8 @@
 //! The axis lengths are fixed by the format (30×30, 45×30 or 60×30 mm); margins are computed
 //! from the measured tick labels, titles and legend so nothing is clipped.
 
+use std::collections::HashMap;
+
 use otto_core::{AxisScale, ErrorBars, GraphKind, GraphSpec, Replicates, Whiskers};
 
 use crate::distill::{GroupStats, PlotData, XValue};
@@ -532,23 +534,49 @@ pub fn separated_blocks(data: &PlotData) -> Vec<Vec<usize>> {
 }
 
 /// Deterministic beeswarm: horizontal offsets (pt) so markers of diameter `d` don't overlap.
+///
+/// Each point tries candidate offsets outward from the middle and takes the first that
+/// clears every point already placed, so the search asked each candidate for its distance
+/// to all of them — a pass over the swarm per candidate per point, which a bar of a few
+/// thousand replicates feels as a stopped window.
+///
+/// The placed points are bucketed into rows of height `d` instead, each sorted by x, and a
+/// candidate only looks at the three rows around it and the points within `d` either side.
+/// That answers exactly the same question. Any point nearer than `d` differs by less than
+/// `d` in both x and y, so it is inside that window; and whenever the window's minimum is
+/// itself below `d` — which it is whenever it falls short of `min_d2 = (0.98d)²` — the true
+/// minimum cannot be smaller, so the two agree. A candidate therefore succeeds on exactly
+/// the same step as before, and a run where every candidate fails ranks them by the same
+/// distances. The offsets are identical to the ones the full search gave.
 pub fn swarm(ys: &[f64], d: f64, max_half: f64) -> Vec<f64> {
     let n = ys.len();
     let mut order: Vec<usize> = (0..n).collect();
     order.sort_by(|&a, &b| ys[a].total_cmp(&ys[b]).then(a.cmp(&b)));
     let mut xs = vec![0.0; n];
-    let mut placed: Vec<usize> = Vec::with_capacity(n);
     let step = d * 0.55;
     let min_d2 = (d * 0.98).powi(2);
+    // Placed points by row of height `d`, each row kept sorted by x. A point closer than
+    // `d` is in this row or one touching it, and within `d` in x, so the three rows are
+    // looked up once per point and each candidate only binary-searches its own window.
+    let row_of = |y: f64| (y / d).floor() as i64;
+    let mut rows: HashMap<i64, Vec<(f64, f64)>> = HashMap::new();
     for &i in &order {
+        let r = row_of(ys[i]);
+        let near: Vec<&Vec<(f64, f64)>> = (r - 1..=r + 1).filter_map(|g| rows.get(&g)).collect();
         let mut best = (0.0, f64::NEG_INFINITY);
         for k in 0..200 {
             let m = ((k + 1) / 2) as f64;
             let off = if k % 2 == 1 { m * step } else { -m * step };
-            let nearest = placed
-                .iter()
-                .map(|&j| (xs[j] - off).powi(2) + (ys[j] - ys[i]).powi(2))
-                .fold(f64::INFINITY, f64::min);
+            let mut nearest = f64::INFINITY;
+            for row in &near {
+                let from = row.partition_point(|&(x, _)| x < off - d);
+                for &(x, y) in &row[from..] {
+                    if x >= off + d {
+                        break;
+                    }
+                    nearest = nearest.min((x - off).powi(2) + (y - ys[i]).powi(2));
+                }
+            }
             if nearest >= min_d2 {
                 best = (off, nearest);
                 break;
@@ -558,7 +586,9 @@ pub fn swarm(ys: &[f64], d: f64, max_half: f64) -> Vec<f64> {
             }
         }
         xs[i] = best.0;
-        placed.push(i);
+        let row = rows.entry(r).or_default();
+        let at = row.partition_point(|&(x, _)| x < xs[i]);
+        row.insert(at, (xs[i], ys[i]));
     }
     // Center each horizontal band of points around the bar's middle.
     let mut start = 0;
@@ -1172,6 +1202,88 @@ mod tests {
         }
         let xs = swarm(&[1.0; 10], 3.5, 5.0);
         assert!(xs.iter().all(|x| x.abs() <= 5.0 + 1e-9));
+    }
+
+    /// The straightforward search `swarm` replaced: every placed point consulted for every
+    /// candidate offset. Kept here as the thing the grid has to agree with, bit for bit.
+    fn reference(ys: &[f64], d: f64, max_half: f64) -> Vec<f64> {
+        let n = ys.len();
+        let mut order: Vec<usize> = (0..n).collect();
+        order.sort_by(|&a, &b| ys[a].total_cmp(&ys[b]).then(a.cmp(&b)));
+        let mut xs = vec![0.0; n];
+        let mut placed: Vec<usize> = Vec::with_capacity(n);
+        let step = d * 0.55;
+        let min_d2 = (d * 0.98).powi(2);
+        for &i in &order {
+            let mut best = (0.0, f64::NEG_INFINITY);
+            for k in 0..200 {
+                let m = ((k + 1) / 2) as f64;
+                let off = if k % 2 == 1 { m * step } else { -m * step };
+                let nearest =
+                    placed.iter().map(|&j| (xs[j] - off).powi(2) + (ys[j] - ys[i]).powi(2)).fold(f64::INFINITY, f64::min);
+                if nearest >= min_d2 {
+                    best = (off, nearest);
+                    break;
+                }
+                if nearest > best.1 {
+                    best = (off, nearest);
+                }
+            }
+            xs[i] = best.0;
+            placed.push(i);
+        }
+        let mut start = 0;
+        while start < n {
+            let mut end = start + 1;
+            while end < n && ys[order[end]] - ys[order[start]] < d {
+                end += 1;
+            }
+            let band = &order[start..end];
+            let mean = band.iter().map(|&i| xs[i]).sum::<f64>() / band.len() as f64;
+            band.iter().for_each(|&i| xs[i] -= mean);
+            start = end;
+        }
+        let widest = xs.iter().map(|x| x.abs()).fold(0.0, f64::max);
+        if widest > max_half && widest > 0.0 {
+            let s = max_half / widest;
+            xs.iter_mut().for_each(|x| *x *= s);
+        }
+        xs
+    }
+
+    /// Placing each point against a grid of its neighbours instead of against every point
+    /// already placed must not move a single marker.
+    #[test]
+    fn swarm_matches_the_straightforward_search() {
+        let cases: Vec<(&str, Vec<f64>)> = vec![
+            ("empty", vec![]),
+            ("one", vec![7.0]),
+            ("all equal", vec![4.0; 64]),
+            ("ties and gaps", vec![1.0, 1.0, 1.0, 1.0, 5.0, 5.0, 9.0, 9.0, 9.0, 40.0]),
+            ("negative and zero", vec![-3.0, -0.0, 0.0, 3.0, -3.0, 0.0]),
+            // Values spaced far below the marker diameter: every point collides, which is
+            // the case that drives the candidate search deepest.
+            ("dense", (0..2000).map(|i| i as f64 * 0.01).collect()),
+            ("distinct", (0..2000).map(|i| i as f64 * 1.7).collect()),
+            ("sawtooth", (0..1500).map(|i| ((i * 37) % 211) as f64 * 0.3).collect()),
+        ];
+        for (name, ys) in cases {
+            for (d, half) in [(3.5, 20.0), (3.5, 2.0), (1.0, 50.0)] {
+                assert_eq!(swarm(&ys, d, half), reference(&ys, d, half), "{name} at d={d}, max_half={half}");
+            }
+        }
+    }
+
+    /// A bar of a few thousand replicates used to take the whole window with it.
+    #[test]
+    fn swarm_of_five_thousand_points_is_quick() {
+        let ys: Vec<f64> = (0..5_000).map(|i| ((i * 97) % 1000) as f64 * 0.05).collect();
+        let t = std::time::Instant::now();
+        let xs = swarm(&ys, 3.5, 20.0);
+        let took = t.elapsed();
+        assert_eq!(xs.len(), 5_000);
+        eprintln!("swarm of 5000 points took {took:?}");
+        assert!(took < std::time::Duration::from_secs(2), "swarm of 5000 points took {took:?}");
     }
 }
 
