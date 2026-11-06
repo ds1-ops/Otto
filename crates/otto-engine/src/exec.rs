@@ -2012,12 +2012,12 @@ pub fn describe(t: &DataTable) -> serde_json::Value {
                         v["mean"] = json!(d.mean);
                     }
                 }
-                ColumnData::Categorical { levels, codes } => {
-                    let counts: Vec<_> = levels
-                        .iter()
-                        .enumerate()
-                        .map(|(i, l)| json!({ "level": l, "n": codes.iter().filter(|c| **c == Some(i as u32)).count() }))
-                        .collect();
+                ColumnData::Categorical { levels, .. } => {
+                    // One pass for every level: asking the codes how many match each level
+                    // in turn was a pass over the table per level.
+                    let n = c.level_counts();
+                    let counts: Vec<_> =
+                        levels.iter().zip(&n).map(|(l, n)| json!({ "level": l, "n": n })).collect();
                     v["levels"] = json!(counts);
                 }
                 ColumnData::Text { .. } => {

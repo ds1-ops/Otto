@@ -98,28 +98,37 @@ pub fn table_panel<'a>(app: &'a App, t: &'a DataTable) -> El<'a> {
             }
             if col.kind() == ColumnKind::Categorical {
                 let levels = col.levels();
+                // Both of these are asked for once per level, and this runs on every
+                // redraw: counting each level by scanning the column was a pass over the
+                // table per level, and building the swapped order inside a closure cloned
+                // every level's name twice per level.
+                let counts = col.level_counts();
                 let mut list = Column::new().spacing(4);
                 for (li, level) in levels.iter().enumerate() {
-                    let count = (0..t.nrows).filter(|&r| col.label(r) == Some(level.as_str())).count();
-                    let reorder = |delta: isize| -> Option<Message> {
+                    let count = counts.get(li).copied().unwrap_or(0);
+                    let swapped = |delta: isize| -> Option<Vec<String>> {
                         let j = li as isize + delta;
                         if j < 0 || j as usize >= levels.len() {
                             return None;
                         }
                         let mut order = levels.clone();
                         order.swap(li, j as usize);
+                        Some(order)
+                    };
+                    let reorder = |order: Option<Vec<String>>| -> Option<Message> {
                         Some(Message::Cmd(Command::TableSetCategoryOrder(CategoryOrderArgs {
                             table: Some(tid.clone()),
                             column: col.name.clone(),
-                            levels: order,
+                            levels: order?,
                         })))
                     };
+                    let (up, down) = (reorder(swapped(-1)), reorder(swapped(1)));
                     list = list.push(
                         row![
                             draft_input(app, Draft::LevelName(tid.clone(), ci, li), level.clone(), "level", 12.5),
                             caption(format!("n={count}")).width(Length::Fixed(38.0)),
-                            button(icon(Icon::Up, 13.0, style::TEXT)).padding(4).style(style::tool).on_press_maybe(reorder(-1)),
-                            button(icon(Icon::Down, 13.0, style::TEXT)).padding(4).style(style::tool).on_press_maybe(reorder(1)),
+                            button(icon(Icon::Up, 13.0, style::TEXT)).padding(4).style(style::tool).on_press_maybe(up),
+                            button(icon(Icon::Down, 13.0, style::TEXT)).padding(4).style(style::tool).on_press_maybe(down),
                         ]
                         .spacing(4)
                         .align_y(Alignment::Center),

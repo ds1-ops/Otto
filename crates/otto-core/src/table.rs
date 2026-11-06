@@ -433,6 +433,51 @@ impl Column {
         (0..self.len()).filter(|&r| self.is_missing(r)).count()
     }
 
+    /// Whether the column is still untouched, which is what decides whether a pasted block
+    /// gets to choose its type. Asked once per column on every cell edit, so it must not
+    /// read past the first value it finds.
+    pub fn is_all_missing(&self) -> bool {
+        match &self.data {
+            ColumnData::Numeric { values, .. } => values.iter().all(Option::is_none),
+            ColumnData::Categorical { codes, .. } => codes.iter().all(Option::is_none),
+            ColumnData::Text { values } => values.iter().all(Option::is_none),
+        }
+    }
+
+    /// How many rows carry each level, in step with [`Column::levels`]: index `i` is the
+    /// count of `levels()[i]`. One pass over the cells, where asking each level how many
+    /// rows match it is a pass per level — the inspector and `table_describe` both want
+    /// every count, so they must not pay for the levels one at a time. Numeric columns
+    /// have no levels to count and answer with an empty vector.
+    pub fn level_counts(&self) -> Vec<usize> {
+        match &self.data {
+            ColumnData::Categorical { levels, codes } => {
+                let mut n = vec![0; levels.len()];
+                for c in codes.iter().flatten() {
+                    if let Some(slot) = n.get_mut(*c as usize) {
+                        *slot += 1;
+                    }
+                }
+                n
+            }
+            // Text levels are the distinct values in order of appearance, so the first
+            // sighting of a value fixes its place and every later one adds to that count.
+            ColumnData::Text { values } => {
+                let mut at: HashMap<&str, usize> = HashMap::new();
+                let mut n: Vec<usize> = Vec::new();
+                for v in values.iter().flatten() {
+                    let i = *at.entry(v.as_str()).or_insert_with(|| {
+                        n.push(0);
+                        n.len() - 1
+                    });
+                    n[i] += 1;
+                }
+                n
+            }
+            ColumnData::Numeric { .. } => Vec::new(),
+        }
+    }
+
     /// Numeric value of a cell (numeric columns only).
     pub fn number(&self, row: usize) -> Option<f64> {
         match &self.data {
@@ -827,7 +872,7 @@ impl DataTable {
             return Ok(());
         }
         self.ensure_size(row + rows, col + cols);
-        let was_empty: Vec<bool> = (col..col + cols).map(|c| self.columns[c].missing_count() == self.columns[c].len()).collect();
+        let was_empty: Vec<bool> = (col..col + cols).map(|c| self.columns[c].is_all_missing()).collect();
         for (dc, empty) in was_empty.iter().enumerate() {
             if !*empty {
                 continue;
@@ -846,7 +891,7 @@ impl DataTable {
                 }
                 let column = &mut self.columns[col + dc];
                 if let Err(e) = column.set_from_json(row + dr, v) {
-                    if column.kind() == ColumnKind::Numeric && column.missing_count() == column.len() {
+                    if column.kind() == ColumnKind::Numeric && column.is_all_missing() {
                         *column = column.convert(ColumnKind::Text)?;
                         column.set_from_json(row + dr, v)?;
                     } else {
@@ -918,6 +963,52 @@ mod tests {
         assert_eq!(before.columns[0].number(0), Some(1.0), "the clone keeps the old value");
         assert_eq!(a.columns[0].number(0), Some(9.0));
         assert_ne!(before, a);
+    }
+
+    /// `level_counts` stands in for counting each level by scanning the column, so it has
+    /// to agree with that scan exactly — including the order, which the inspector and
+    /// `table_describe` both read as "index i belongs to levels()[i]".
+    #[test]
+    fn level_counts_agree_with_scanning_the_column() {
+        let scan = |c: &Column, rows: usize| -> Vec<usize> {
+            c.levels().iter().map(|l| (0..rows).filter(|&r| c.label(r) == Some(l.as_str())).count()).collect()
+        };
+        let cell = |s: &str| if s.is_empty() { None } else { Some(s.to_string()) };
+        let vals: Vec<Option<String>> = ["b", "a", "", "b", "c", "b", ""].iter().map(|s| cell(s)).collect();
+
+        let cat = Column::categorical("f", &vals);
+        assert_eq!(cat.level_counts(), scan(&cat, vals.len()));
+        assert_eq!(cat.level_counts(), vec![3, 1, 1], "b, a, c in order of appearance");
+
+        let text = Column::text("s", vals.clone());
+        assert_eq!(text.level_counts(), scan(&text, vals.len()));
+
+        // A level nothing uses still holds its place, so the counts stay in step.
+        let mut unused = Column::categorical("f", &vals);
+        if let ColumnData::Categorical { levels, .. } = &mut unused.data {
+            levels.push("d".into());
+        }
+        assert_eq!(unused.level_counts(), vec![3, 1, 1, 0]);
+        assert_eq!(unused.level_counts(), scan(&unused, vals.len()));
+
+        // Numeric columns have no levels to count.
+        assert_eq!(Column::numeric("Y", vec![Some(1.0), None]).level_counts(), Vec::<usize>::new());
+    }
+
+    /// `is_all_missing` replaced `missing_count() == len()`, which read every cell.
+    #[test]
+    fn is_all_missing_matches_counting_the_missing() {
+        let empty = Column::new("Y", ColumnKind::Numeric, 3);
+        assert!(empty.is_all_missing());
+        assert_eq!(empty.missing_count(), empty.len());
+
+        let some = Column::numeric("Y", vec![None, Some(2.0), None]);
+        assert!(!some.is_all_missing());
+
+        let blank_text = Column::text("s", vec![None, None]);
+        assert!(blank_text.is_all_missing());
+        assert!(!Column::text("s", vec![None, Some("x".into())]).is_all_missing());
+        assert!(Column::new("f", ColumnKind::Categorical, 2).is_all_missing());
     }
 
     #[test]
