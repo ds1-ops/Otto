@@ -8,7 +8,7 @@ use iced::{Alignment, Fill, Length};
 use otto_core::{DataLayout, GraphSpec};
 use otto_engine::{Command, CopyDataArgs, NavigateArgs, Section};
 
-use crate::app::{App, Message};
+use crate::app::{App, Message, PLOTTED_SCROLL};
 use crate::icons::{icon, Icon};
 use crate::style;
 use crate::view::{caption, heading, El};
@@ -16,10 +16,16 @@ use crate::view::{caption, heading, El};
 /// Rows drawn on screen; copy or export for the rest.
 const MAX_ROWS: usize = 2000;
 
+/// Height of one row of cells: what the cells measured before it was spelt out, i.e.
+/// 12.5 pt of text at iced's default line height in `padding([4, 8])`. The spacers that
+/// stand in for the rows scrolled out of view are this tall, so it has to be exact.
+pub const ROW_H: f32 = 12.5 * 1.3 + 8.0;
+
 
 pub fn view<'a>(app: &'a App, graph_id: &str) -> El<'a> {
     let Some(g) = app.engine.project.graph(graph_id) else { return space().into() };
-    let table = app.plotted.as_ref().filter(|p| p.graph_id == g.id).map(|p| &p.result);
+    let cached = app.plotted.as_ref().filter(|p| p.graph_id == g.id);
+    let table = cached.map(|p| &p.result);
     let size = match table {
         Some(Ok(t)) => {
             let n = t.rows.len().saturating_sub(1);
@@ -43,7 +49,7 @@ pub fn view<'a>(app: &'a App, graph_id: &str) -> El<'a> {
     );
     let page = Column::new().push(container(title).padding([10, 14]));
     let body: El = match table {
-        Some(Ok(t)) => grid(t),
+        Some(Ok(t)) => grid(app, t, cached.map(|p| p.widths.as_slice()).unwrap_or_default()),
         Some(Err(e)) => container(column![text("Nothing plotted yet").size(15), text(e.clone()).size(13)].spacing(6))
             .padding(16)
             .style(style::error_box)
@@ -76,19 +82,17 @@ fn header_spans(headers: &[String]) -> Vec<(usize, usize)> {
     spans
 }
 
-/// A read-only spreadsheet of the table: each title merged over its replicate
-/// subcolumns, data set names as row headers, numbers right-aligned.
-fn grid<'a>(t: &otto_plot::TextTable) -> El<'a> {
-    let chars = |s: &str| s.chars().count() as f32 * 7.4 + 22.0;
+/// Column widths: the widest of the first 200 values, with a merged title's columns
+/// widened evenly when the title needs more room. Computed once per plotted table in
+/// `after_change`, not once per frame.
+pub fn column_widths(t: &otto_plot::TextTable) -> Vec<f32> {
     let mut widths: Vec<f32> = (0..t.headers.len())
         .map(|i| {
             let longest = t.rows.iter().take(200).map(|r| r.get(i).map_or(0.0, |s| chars(s))).fold(0.0, f32::max);
             longest.clamp(70.0, 260.0)
         })
         .collect();
-    // Widen a merged title's columns evenly when the title needs more room.
-    let spans = header_spans(&t.headers);
-    for &(a, b) in &spans {
+    for &(a, b) in &header_spans(&t.headers) {
         let need = chars(&t.headers[a]).min(520.0);
         let have: f32 = widths[a..b].iter().sum();
         if need > have {
@@ -96,10 +100,25 @@ fn grid<'a>(t: &otto_plot::TextTable) -> El<'a> {
             widths[a..b].iter_mut().for_each(|w| *w += extra);
         }
     }
+    widths
+}
+
+fn chars(s: &str) -> f32 {
+    s.chars().count() as f32 * 7.4 + 22.0
+}
+
+/// A read-only spreadsheet of the table: each title merged over its replicate
+/// subcolumns, data set names as row headers, numbers right-aligned.
+///
+/// Only the rows on screen are built, as in the data grid: a plotted table of a big
+/// graph has thousands of them, and `view` runs again on every event. `widths` comes
+/// from the cache so that nothing here measures the text.
+fn grid<'a>(app: &'a App, t: &'a otto_plot::TextTable, widths: &'a [f32]) -> El<'a> {
+    let spans = header_spans(&t.headers);
     let total: f32 = widths.iter().sum();
     let header = Row::with_children(spans.iter().map(|&(a, b)| {
         let merged = b - a > 1;
-        container(text(t.headers[a].clone()).size(12.5))
+        container(text(t.headers[a].as_str()).size(12.5))
             .width(widths[a..b].iter().sum::<f32>())
             .padding([6, 8])
             .align_x(if merged { Alignment::Center } else { Alignment::Start })
@@ -108,26 +127,42 @@ fn grid<'a>(t: &otto_plot::TextTable) -> El<'a> {
     }));
     // A blank top-left cell means the first column names the rows (data sets).
     let row_titles = t.headers.first().is_some_and(|h| h.is_empty());
-    let mut rows = Column::new();
-    for (ri, r) in t.rows.iter().take(MAX_ROWS).enumerate() {
+    let shown = t.rows.len().min(MAX_ROWS);
+    // No scroll event yet means the viewport height is unknown, so everything is drawn:
+    // the first frame must not come up short.
+    let (first, last) = match app.plotted_view_h {
+        Some(h) => {
+            let first = ((app.plotted_scroll / ROW_H).floor() as usize).saturating_sub(4);
+            (first, (first + (h / ROW_H).ceil() as usize + 8).min(shown))
+        }
+        None => (0, shown),
+    };
+    let mut rows = Column::new().push(space().height(first as f32 * ROW_H));
+    for (ri, r) in t.rows.iter().enumerate().take(last).skip(first) {
         rows = rows.push(Row::with_children(widths.iter().enumerate().map(|(ci, w)| {
-            let v = r.get(ci).cloned().unwrap_or_default();
-            let numeric = !v.is_empty() && otto_core::table::parse_number(&v, false).is_some();
-            let cell = container(text(v).size(12.5)).width(*w).padding([4, 8]).align_x(if numeric { Alignment::End } else { Alignment::Start });
+            let v = r.get(ci).map(String::as_str).unwrap_or_default();
+            let numeric = !v.is_empty() && otto_core::table::parse_number(v, false).is_some();
+            let cell = container(text(v).size(12.5))
+                .width(*w)
+                .height(ROW_H)
+                .padding([4, 8])
+                .align_x(if numeric { Alignment::End } else { Alignment::Start });
             // The first row names the replicate subcolumns: a second header row.
             if ri == 0 || (row_titles && ci == 0) { cell.style(style::header_cell(false)) } else { cell.style(style::cell(false, ri % 2 == 0)) }.into()
         })));
     }
+    rows = rows.push(space().height((shown - last) as f32 * ROW_H));
     if t.rows.len() > MAX_ROWS {
         rows = rows.push(container(caption(format!("Showing the first {MAX_ROWS} of {} rows; copy or export for all.", t.rows.len()))).padding(8));
     }
     scrollable(column![header, rows].width(Length::Fixed(total)))
+        .id(PLOTTED_SCROLL)
+        .on_scroll(Message::PlottedScrolled)
         .direction(scrollable::Direction::Both { vertical: scrollable::Scrollbar::default(), horizontal: scrollable::Scrollbar::default() })
         .width(Fill)
         .height(Fill)
         .into()
 }
-
 pub fn panel<'a>(app: &'a App, graph_id: &str) -> El<'a> {
     let Some(g) = app.engine.project.graph(graph_id) else { return space().into() };
     let gid = Some(g.id.clone());

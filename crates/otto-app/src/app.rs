@@ -111,6 +111,7 @@ pub enum Message {
     CellInput(String),
     CellSubmit,
     GridScrolled(scrollable::Viewport),
+    PlottedScrolled(scrollable::Viewport),
     GridPaste(Option<String>),
 
     Draft(Draft, String),
@@ -205,9 +206,12 @@ pub struct Plotted {
     pub graph_id: String,
     pub revision: u64,
     pub result: Result<otto_plot::TextTable, String>,
+    /// Column widths, measured once here rather than on every frame that draws the table.
+    pub widths: Vec<f32>,
 }
 
 pub const GRAPH_SCROLL: &str = "graph-scroll";
+pub const PLOTTED_SCROLL: &str = "plotted-scroll";
 
 /// A rendered graph: SVG and figure size in points.
 pub struct Sheet {
@@ -254,6 +258,10 @@ pub struct App {
     /// here is at its default, so only what was changed is remembered.
     pub sections: HashMap<&'static str, bool>,
     pub plotted: Option<Plotted>,
+    /// Scroll position of the plotted table, and its viewport height once a scroll has
+    /// reported one. `None` means the height is not known yet and every row is drawn.
+    pub plotted_scroll: f32,
+    pub plotted_view_h: Option<f32>,
     pub modifiers: keyboard::Modifiers,
     /// Id of the open dropdown picker, if any.
     pub open_dropdown: Option<String>,
@@ -307,6 +315,8 @@ impl App {
             drafts: HashMap::new(),
             collapsed: [false; 3],
             plotted: None,
+            plotted_scroll: 0.0,
+            plotted_view_h: None,
             modifiers: keyboard::Modifiers::default(),
             open_dropdown: None,
             dialog: None,
@@ -466,7 +476,8 @@ impl App {
                     .plot_data(id)
                     .map(|d| otto_plot::data_export::table(&d, DataLayout::Wide))
                     .map_err(|e| e.to_string());
-                self.plotted = Some(Plotted { graph_id: id.clone(), revision: self.engine.revision, result });
+                let widths = result.as_ref().map(crate::plotted::column_widths).unwrap_or_default();
+                self.plotted = Some(Plotted { graph_id: id.clone(), revision: self.engine.revision, result, widths });
             }
         }
         self.stale = self.engine.stale().iter().cloned().collect();
@@ -1140,6 +1151,11 @@ impl App {
             Message::GridScrolled(v) => {
                 self.grid.scroll_y = v.absolute_offset().y;
                 self.grid.view_h = v.bounds().height;
+                Task::none()
+            }
+            Message::PlottedScrolled(v) => {
+                self.plotted_scroll = v.absolute_offset().y;
+                self.plotted_view_h = Some(v.bounds().height);
                 Task::none()
             }
             Message::GridPaste(Some(text)) => {
