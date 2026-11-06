@@ -142,13 +142,14 @@ pub fn draw_full(data: &PlotData, spec: &GraphSpec, theme: &Theme, brackets: &[B
     }
     let (wmm, hmm) = spec.format.axis_mm();
     let (mut w, mut h) = (wmm * PT_PER_MM, hmm * PT_PER_MM);
-    let mut lay = layout(data, spec, theme, w, h, 0.0);
+    let ext = Extents::of(data, spec);
+    let mut lay = layout(data, spec, theme, &ext, w, h, 0.0);
     if theme.size_ref == SizeRef::Figure {
         // Shrink the plot area so the whole figure matches the format.
         for _ in 0..2 {
             w = (wmm * PT_PER_MM - (lay.width - lay.frame.width)).max(10.0);
             h = (hmm * PT_PER_MM - (lay.height - lay.frame.height)).max(10.0);
-            lay = layout(data, spec, theme, w, h, 0.0);
+            lay = layout(data, spec, theme, &ext, w, h, 0.0);
         }
     }
     let mut placed = Vec::new();
@@ -159,7 +160,7 @@ pub fn draw_full(data: &PlotData, spec: &GraphSpec, theme: &Theme, brackets: &[B
         let highest = placed.iter().map(|p| p.text_top).fold(0.0, f64::min);
         stats_height = (theme.pad - (lay.frame.top + highest)).max(0.0);
         if stats_height > 0.0 {
-            lay = layout(data, spec, theme, w, h, stats_height);
+            lay = layout(data, spec, theme, &ext, w, h, stats_height);
         }
     }
     let mut scene = emit(data, spec, theme, &lay, &placed, curves);
@@ -285,8 +286,38 @@ fn with_zero(lo: f64, hi: f64, force: bool) -> (f64, f64) {
     }
 }
 
+/// The data's own span on each axis. `layout` runs up to four times for one graph, to
+/// settle the margins and then to make room for significance brackets, and only the plot
+/// size changes between those runs -- so the spans are measured once and handed in rather
+/// than re-read off every point each time.
+struct Extents {
+    y: (f64, f64),
+    /// Only measured for XY graphs; a categorical X has no numeric span.
+    x: (f64, f64),
+}
+
+impl Extents {
+    fn of(data: &PlotData, spec: &GraphSpec) -> Extents {
+        let y = y_extent(data, spec.y_axis.scale);
+        let x = if data.kind.is_xy() {
+            let x_scale = spec.x_axis.scale;
+            data.points.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), p| {
+                let v = p.x.num();
+                if x_scale.forward(v).is_finite() {
+                    (a.min(v), b.max(v))
+                } else {
+                    (a, b)
+                }
+            })
+        } else {
+            (f64::INFINITY, f64::NEG_INFINITY)
+        };
+        Extents { y, x }
+    }
+}
+
 /// `extra_top` adds room above the plot (for significance brackets) without changing it.
-fn layout(data: &PlotData, spec: &GraphSpec, theme: &Theme, w: f64, h: f64, extra_top: f64) -> Layout {
+fn layout(data: &PlotData, spec: &GraphSpec, theme: &Theme, ext: &Extents, w: f64, h: f64, extra_top: f64) -> Layout {
     let fs = theme.font_size;
     let cap = CAP_HEIGHT * fs;
     let desc = DESCENT * fs;
@@ -294,7 +325,7 @@ fn layout(data: &PlotData, spec: &GraphSpec, theme: &Theme, w: f64, h: f64, extr
 
     // Y axis.
     let y_scale = spec.y_axis.scale;
-    let (lo, hi) = y_extent(data, y_scale);
+    let (lo, hi) = ext.y;
     // Bars start at 0; a log axis has no zero, so it keeps the data's own range.
     let (lo, hi) = if y_scale.is_log() { (lo, hi) } else { with_zero(lo, hi, kind.has_bars()) };
     let y = scaled_ticks(lo, hi, target_intervals(h), spec.y_axis.min, spec.y_axis.max, y_scale).numbered(spec.y_axis.numbers);
@@ -304,14 +335,7 @@ fn layout(data: &PlotData, spec: &GraphSpec, theme: &Theme, w: f64, h: f64, extr
     // X axis.
     let x = if kind.is_xy() {
         let x_scale = spec.x_axis.scale;
-        let (lo, hi) = data.points.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), p| {
-            let v = p.x.num();
-            if x_scale.forward(v).is_finite() {
-                (a.min(v), b.max(v))
-            } else {
-                (a, b)
-            }
-        });
+        let (lo, hi) = ext.x;
         let (lo, hi) = if !lo.is_finite() || !hi.is_finite() {
             if x_scale.is_log() { (1.0, 10.0) } else { (0.0, 1.0) }
         } else if x_scale.is_log() {
@@ -1036,7 +1060,7 @@ pub fn x_axis_range(data: &PlotData, spec: &GraphSpec, theme: &Theme) -> Option<
 /// The X axis of an XY graph as drawn, or `None` for bar graphs.
 pub fn x_axis_ticks(data: &PlotData, spec: &GraphSpec, theme: &Theme) -> Option<AxisTicks> {
     let (wmm, hmm) = spec.format.axis_mm();
-    let lay = layout(data, spec, theme, wmm * PT_PER_MM, hmm * PT_PER_MM, 0.0);
+    let lay = layout(data, spec, theme, &Extents::of(data, spec), wmm * PT_PER_MM, hmm * PT_PER_MM, 0.0);
     match lay.x {
         XModel::Numeric(t) => Some(t),
         XModel::Categorical { .. } => None,
@@ -1046,7 +1070,7 @@ pub fn x_axis_ticks(data: &PlotData, spec: &GraphSpec, theme: &Theme) -> Option<
 /// The Y axis as drawn.
 pub fn y_axis_ticks(data: &PlotData, spec: &GraphSpec, theme: &Theme) -> AxisTicks {
     let (wmm, hmm) = spec.format.axis_mm();
-    layout(data, spec, theme, wmm * PT_PER_MM, hmm * PT_PER_MM, 0.0).y
+    layout(data, spec, theme, &Extents::of(data, spec), wmm * PT_PER_MM, hmm * PT_PER_MM, 0.0).y
 }
 
 fn error_bar(x: f64, y_low: f64, y_high: f64, cap_w: f64, stroke: Stroke) -> Vec<Item> {

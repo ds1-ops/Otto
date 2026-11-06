@@ -160,7 +160,9 @@ pub struct Engine {
     pub dirty: bool,
     pub view: View,
     pub zoom: Zoom,
-    /// Increments after every successful command, so views know when to refresh.
+    /// Increments when the project changes, so anything cached against it is valid for
+    /// exactly as long as the data behind it is. A command that reads without changing
+    /// anything leaves it alone, so looking at a graph does not redraw it.
     pub revision: u64,
     undo: Vec<Snapshot>,
     redo: Vec<Snapshot>,
@@ -203,7 +205,13 @@ impl Engine {
         let resets_history = matches!(cmd, Command::ProjectNew(_) | Command::ProjectOpen(_));
         // Commands that do not change the project leave the stored answer standing; undo
         // and redo do change it without taking a snapshot, so they are named here.
-        let restates = snapshot.is_some() || matches!(cmd, Command::Undo(_) | Command::Redo(_));
+        let history = matches!(cmd, Command::Undo(_) | Command::Redo(_));
+        let restates = snapshot.is_some() || history;
+        // Worked out again rather than read from `self.stale`: the stored answer is only
+        // as good as the assumption that the project has changed through commands alone,
+        // and this decides whether the user is told their statistics just went stale.
+        // The check costs nothing while a graph's mapping is untouched, which is the case
+        // on every data edit, because it compares the analysis's basis before distilling.
         let stale_before: Vec<String> = if snapshot.is_some() && !resets_history {
             self.out_of_date().into_iter().map(|(id, _)| id).collect()
         } else {
@@ -231,11 +239,15 @@ impl Engine {
                 out.out_of_date = newly.into_iter().map(|(id, _)| id).collect();
             }
         }
+        // Undo and redo take no snapshot but do replace the project, and opening or
+        // starting one replaces everything; otherwise the comparison below is the answer.
+        let mut changed = result.is_ok() && history;
         match (&result, snapshot) {
             (Ok(_), Some(snap)) => {
                 if resets_history {
                     self.undo.clear();
                     self.redo.clear();
+                    changed = true;
                 } else if snap.project != self.project {
                     self.undo.push(snap);
                     if self.undo.len() > UNDO_LIMIT {
@@ -243,6 +255,7 @@ impl Engine {
                     }
                     self.redo.clear();
                     self.dirty = true;
+                    changed = true;
                 }
             }
             (Err(_), Some(snap)) => {
@@ -251,7 +264,7 @@ impl Engine {
             }
             _ => {}
         }
-        if result.is_ok() {
+        if changed {
             self.revision += 1;
         }
         result

@@ -4,8 +4,10 @@
 //! Checked by comparing allocations rather than clocks, so these cannot go flaky; the
 //! timings are printed for a look by hand (`cargo test --release --test scale -- --nocapture`).
 //!
-//! Drawing a graph of this many points is a separate matter — the beeswarm layout and the
-//! SVG still carry every point — so these tests keep to the data side.
+//! Drawing is held to the same rule, at the bottom: laying out a beeswarm and finding a
+//! bar's points both used to walk the whole graph once per bar, so a table this size took
+//! the window with it. The SVG still carries every point, which is why the bound there is
+//! generous — it is a guard against going quadratic again, not a benchmark.
 
 use std::time::Instant;
 
@@ -107,4 +109,86 @@ fn restyling_a_graph_does_not_copy_the_rows() {
     let before = cell_ptrs(&e.project.tables[0]);
     e.call("graph_set_palette", serde_json::json!({ "graph": "G1", "palette": "nejm" })).unwrap();
     assert_eq!(before, cell_ptrs(&e.project.tables[0]), "a graph change must not touch the data");
+}
+
+/// A bar graph showing every replicate: the beeswarm places thousands of markers in a
+/// handful of bars, which is the layout that used to compare every point with every other.
+#[test]
+fn drawing_every_replicate_of_a_big_table_is_quick() {
+    let mut e = big_table(5_000);
+    e.call("graph_create", serde_json::json!({ "kind": "column_bar", "x": "Condition", "y": ["IL2"] })).unwrap();
+    e.call("graph_set_summary", serde_json::json!({ "graph": "G1", "replicates": "individual" })).unwrap();
+    let before = cell_ptrs(&e.project.tables[0]);
+
+    let t = Instant::now();
+    let r = e.render_graph("G1").unwrap();
+    let svg = r.svg();
+    let draw = t.elapsed();
+
+    assert_eq!(r.data.points.len(), 5_000, "every row is plotted");
+    assert!(svg.contains("<svg"));
+    assert_eq!(before, cell_ptrs(&e.project.tables[0]), "drawing must not touch the data");
+    eprintln!("5000 replicates in 3 bars: render took {draw:?}");
+    assert!(draw < std::time::Duration::from_secs(10), "drawing 5000 replicates took {draw:?}");
+}
+
+/// An XY graph whose X is nearly all distinct, so it has about as many bars as points.
+/// Every lookup that walked the points to find one group's own was quadratic here.
+#[test]
+fn drawing_an_xy_graph_of_distinct_x_is_quick() {
+    let mut e = Engine::new();
+    let mut csv = String::from("Dose,Genotype,Response,Mouse
+");
+    for r in 0..5_000 {
+        let g = ["WT", "KO"][r % 2];
+        csv.push_str(&format!("{},{g},{},M{}
+", r as f64 * 0.37, (r % 89) as f64 * 1.1, r % 40));
+    }
+    e.call("table_import_text", serde_json::json!({ "text": csv, "name": "Dose" })).unwrap();
+    e.call("graph_create", serde_json::json!({ "kind": "xy_points_line", "x": "Dose", "y": ["Response"], "group": ["Genotype"] })).unwrap();
+    e.call("graph_set_mapping", serde_json::json!({ "graph": "G1", "replicate_by": "Mouse" })).unwrap();
+    e.call("graph_set_summary", serde_json::json!({ "graph": "G1", "replicates": "individual" })).unwrap();
+
+    let t = Instant::now();
+    let r = e.render_graph("G1").unwrap();
+    let draw = t.elapsed();
+
+    assert_eq!(r.data.points.len(), 5_000);
+    eprintln!("5000 points on a near-distinct X, one line per mouse: render took {draw:?}");
+    assert!(draw < std::time::Duration::from_secs(10), "drawing 5000 XY points took {draw:?}");
+}
+
+/// `revision` is what the window's caches are keyed on, so it must follow the data and
+/// nothing else: a command that only looks at the project has to leave the drawn graph
+/// standing rather than make the window draw it again.
+#[test]
+fn reading_the_project_does_not_bump_the_revision() {
+    let mut e = big_table(200);
+    e.call("graph_create", serde_json::json!({ "kind": "column_bar", "x": "Condition", "y": ["IL2"] })).unwrap();
+
+    for tool in ["project_summary", "table_describe", "graph_get_plot_data", "analysis_list_data_sets"] {
+        let args = match tool {
+            "table_describe" => serde_json::json!({ "table": "T1" }),
+            "project_summary" => serde_json::json!({}),
+            _ => serde_json::json!({ "graph": "G1" }),
+        };
+        let before = e.revision;
+        let _ = e.call(tool, args);
+        assert_eq!(e.revision, before, "{tool} changed nothing, so nothing cached on it went stale");
+    }
+
+    let before = e.revision;
+    e.call("ui_navigate", serde_json::json!({ "section": "tables", "item": "T1" })).unwrap();
+    assert_eq!(e.revision, before, "moving around the app changes no data");
+
+    // Editing, undoing and redoing all do change it.
+    for (tool, args) in [
+        ("table_set_cells", serde_json::json!({ "row": 0, "column": "IL2", "values": [[1.0]] })),
+        ("undo", serde_json::json!({})),
+        ("redo", serde_json::json!({})),
+    ] {
+        let before = e.revision;
+        e.call(tool, args).unwrap();
+        assert!(e.revision > before, "{tool} changed the data");
+    }
 }

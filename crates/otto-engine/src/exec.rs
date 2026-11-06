@@ -9,7 +9,7 @@ use otto_core::import::{read_file, table_from_file_with, table_from_text_with, I
 use otto_core::{AnalysisKind, AnalysisSpec, Column, ColumnData, ColumnKind, DataShape, DataTable, ExportFormat, GraphKind, GraphSpec, Project};
 
 use crate::commands::*;
-use crate::{clipboard, results, Engine, EngineError, Outcome, View};
+use crate::{clipboard, results, Engine, EngineError, Outcome, Rendered, View};
 
 fn not_found(what: &str, key: &str, options: impl Iterator<Item = String>) -> EngineError {
     let list: Vec<String> = options.collect();
@@ -213,8 +213,14 @@ impl Engine {
     /// graph cannot be drawn, the reason — carried on the outcome as `needs_attention` so a
     /// caller does not have to read it out of the message.
     fn graph_status_full(&self, gi: usize) -> (String, Option<String>) {
+        let drawn = self.render_graph(&self.project.graphs[gi].id);
+        self.graph_status_of(gi, drawn.as_ref())
+    }
+
+    /// The same line for a graph already drawn, so the caller does not draw it twice.
+    fn graph_status_of(&self, gi: usize, drawn: Result<&Rendered, &EngineError>) -> (String, Option<String>) {
         let g = &self.project.graphs[gi];
-        match self.render_graph(&g.id) {
+        match drawn {
             Ok(r) => {
                 let (w, h) = r.size_mm();
                 (format!(
@@ -232,6 +238,7 @@ impl Engine {
         }
     }
 
+    #[allow(dead_code)]
     fn graph_status(&self, gi: usize) -> String {
         self.graph_status_full(gi).0
     }
@@ -912,7 +919,9 @@ impl Engine {
                 let gi = self.graph_idx(&a.graph)?;
                 let r = self.render_graph(&self.project.graphs[gi].id.clone())?;
                 let png = r.png(a.dpi.unwrap_or(300.0).clamp(50.0, 1200.0))?;
-                let mut out = Outcome::msg(self.graph_status(gi));
+                // The status line is read off the graph just drawn: asking for it drew the
+                // whole graph a second time, and this is the command with the most points.
+                let mut out = Outcome::msg(self.graph_status_of(gi, Ok(&r)).0);
                 out.image_png = Some(png);
                 if a.include_svg {
                     out.text = Some(r.svg());
