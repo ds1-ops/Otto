@@ -951,3 +951,39 @@ fn contingency_lays_out_its_counts() {
     let (_, rows2) = otto_plot::contingency::grid(&r2.data);
     assert_eq!(rows2, rows, "the long layout and the wide one are the same table");
 }
+
+/// `points_of`, `points_in_set` and `group_at` read an index built once in `distill`
+/// instead of walking every point. They must give back exactly what that walk gave, in
+/// the same order, for every graph the gallery draws -- the order is what pairs a point
+/// with its label and what fixes the order markers are emitted in.
+#[test]
+fn the_point_index_agrees_with_scanning_every_point() {
+    let cases: Vec<(GraphKind, DataTable, &str, Vec<&str>, Vec<&str>)> = vec![
+        (GraphKind::ColumnBar, sample(), "Condition", vec!["IL2"], vec![]),
+        (GraphKind::GroupedInterleaved, sample(), "Condition", vec!["IL2"], vec!["Additive"]),
+        (GraphKind::Box, sample(), "Condition", vec!["IL2"], vec![]),
+        (GraphKind::StackedBar, sample(), "Condition", vec!["IL2"], vec!["Additive"]),
+        (GraphKind::XyPoints, dose_table(), "Dose", vec!["Response"], vec!["Genotype"]),
+        (GraphKind::XyScatter, dose_table(), "Dose", vec!["Response"], vec![]),
+    ];
+    for (kind, table, x, y, group) in cases {
+        let mut spec = GraphSpec::new("G1", kind.slug(), &table.id, kind);
+        spec.x = vec![x.to_string()];
+        spec.y = y.iter().map(|s| s.to_string()).collect();
+        spec.group = group.iter().map(|s| s.to_string()).collect();
+        let data = otto_plot::distill::distill(&spec, &table).unwrap();
+
+        for g in &data.groups {
+            let scanned: Vec<_> = data.points.iter().filter(|p| p.set == g.set && p.x == g.x).collect();
+            let indexed: Vec<_> = data.points_of(g).collect();
+            assert_eq!(indexed, scanned, "{kind:?}: points of set {} at {:?}", g.set, g.x);
+            assert_eq!(data.group_at(g.set, g.x).map(|f| (f.set, f.x)), Some((g.set, g.x)), "{kind:?}");
+        }
+        for si in 0..data.sets.len() {
+            let scanned: Vec<_> = data.points.iter().filter(|p| p.set == si).collect();
+            assert_eq!(data.points_in_set(si).collect::<Vec<_>>(), scanned, "{kind:?}: set {si}");
+        }
+        // Nothing is plotted at a combination the data never had.
+        assert!(data.group_at(data.sets.len() + 1, otto_plot::distill::XValue::Cat(999)).is_none());
+    }
+}

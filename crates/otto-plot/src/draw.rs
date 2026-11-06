@@ -180,7 +180,7 @@ fn place_brackets(data: &PlotData, lay: &Layout, brackets: &[Bracket], theme: &T
     // Centre (pt) and the highest drawn point (pt from the plot top) of every bar, by label.
     let mut bars: Vec<(String, f64, f64)> = Vec::new();
     for slot in slots {
-        let Some(g) = data.groups.iter().find(|g| g.set == slot.set && g.x == XValue::Cat(slot.x)) else { continue };
+        let Some(g) = data.group_at(slot.set, XValue::Cat(slot.x)) else { continue };
         let mut top = below_top(g.center.clamp(lay.y.min, lay.y.max));
         if has_error(data) && g.high > g.low {
             top = top.min(below_top(g.high));
@@ -421,14 +421,18 @@ fn categorical_model(data: &PlotData, theme: &Theme) -> XModel {
         GraphKind::GroupedInterleaved => {
             // Each cluster holds only the data sets present at that X, centred, with one
             // bar width for the whole graph (identical to the full layout when nothing is missing).
-            let present: Vec<Vec<usize>> = (0..n)
-                .map(|i| {
-                    let mut sets: Vec<usize> = data.groups.iter().filter(|g| g.x == XValue::Cat(i)).map(|g| g.set).collect();
-                    sets.sort_unstable();
-                    sets.dedup();
-                    sets
-                })
-                .collect();
+            let mut present: Vec<Vec<usize>> = vec![Vec::new(); n];
+            for g in &data.groups {
+                if let XValue::Cat(i) = g.x {
+                    if let Some(sets) = present.get_mut(i) {
+                        sets.push(g.set);
+                    }
+                }
+            }
+            present.iter_mut().for_each(|sets| {
+                sets.sort_unstable();
+                sets.dedup();
+            });
             let widest = present.iter().map(Vec::len).max().unwrap_or(1).max(1);
             let bw = theme.cluster_frac / n as f64 / widest as f64;
             for (i, sets) in present.iter().enumerate() {
@@ -652,7 +656,7 @@ fn emit(data: &PlotData, spec: &GraphSpec, theme: &Theme, lay: &Layout, brackets
             let symbol_of = |set: usize, x: usize| spec.symbol(if data.kind.is_column_like() { x } else { set });
             let spans = data.kind.is_stacked().then(|| stack_spans(data));
             for slot in slots {
-                let Some(g) = data.groups.iter().find(|g| g.set == slot.set && g.x == XValue::Cat(slot.x)) else { continue };
+                let Some(g) = data.group_at(slot.set, XValue::Cat(slot.x)) else { continue };
                 let cx = f.left + slot.center * f.width;
                 let bw = slot.width * f.width;
                 let fill = bar_color(spec.palette, slot.color);
@@ -728,7 +732,7 @@ fn emit(data: &PlotData, spec: &GraphSpec, theme: &Theme, lay: &Layout, brackets
                 // Kaplan-Meier steps (percent surviving) with a tick at each censored time.
                 for (si, set) in data.sets.iter().enumerate() {
                     let stroke = Stroke { color: mark_color(spec.palette, data.set_color(si), nsets), width: lw };
-                    let subjects: Vec<(f64, bool)> = data.points.iter().filter(|p| p.set == si).map(|p| (p.x.num(), p.y == 1.0)).collect();
+                    let subjects: Vec<(f64, bool)> = data.points_in_set(si).map(|p| (p.x.num(), p.y == 1.0)).collect();
                     let steps = crate::survival::kaplan_meier(&subjects);
                     let mut pts = vec![(x_px(0f64.max(xt.min)), y_px(100.0))];
                     let mut s = 100.0;
@@ -768,17 +772,25 @@ fn emit(data: &PlotData, spec: &GraphSpec, theme: &Theme, lay: &Layout, brackets
                     || data.summary.replicates == Replicates::Individual;
                 if data.kind.has_line() {
                     if individual {
-                        // One line per replicate (e.g. per mouse), sorted by X.
-                        let mut reps: Vec<usize> = data.points.iter().filter(|p| p.set == si).map(|p| p.replicate).collect();
+                        // One line per replicate (e.g. per mouse), sorted by X. Gathered in
+                        // one pass: picking each replicate's points out of the data set in
+                        // turn was a pass over the set per replicate, and a graph with a
+                        // replicate per row has as many of them as it has points.
+                        let mut reps: Vec<usize> = Vec::new();
+                        let mut of_rep: HashMap<usize, Vec<(f64, f64)>> = HashMap::new();
+                        for p in data.points_in_set(si) {
+                            if p.replicate == usize::MAX || !on_xy(p.x.num(), p.y) {
+                                continue;
+                            }
+                            of_rep.entry(p.replicate).or_insert_with(|| {
+                                reps.push(p.replicate);
+                                Vec::new()
+                            });
+                            of_rep.get_mut(&p.replicate).unwrap().push((p.x.num(), p.y));
+                        }
                         reps.sort_unstable();
-                        reps.dedup();
-                        for rep in reps.into_iter().filter(|&k| k != usize::MAX) {
-                            let mut pts: Vec<(f64, f64)> = data
-                                .points
-                                .iter()
-                                .filter(|p| p.set == si && p.replicate == rep && on_xy(p.x.num(), p.y))
-                                .map(|p| (p.x.num(), p.y))
-                                .collect();
+                        for rep in reps {
+                            let mut pts = of_rep.remove(&rep).unwrap_or_default();
                             pts.sort_by(|a, b| a.0.total_cmp(&b.0));
                             let px: Vec<(f64, f64)> = pts.into_iter().map(|(x, y)| (x_px(x), y_px(y))).collect();
                             lines.extend(clip_polyline(&px, f).into_iter().map(|points| Item::Polyline { points, stroke }));
@@ -793,7 +805,7 @@ fn emit(data: &PlotData, spec: &GraphSpec, theme: &Theme, lay: &Layout, brackets
                 let symbols = data.kind != GraphKind::XyLine;
                 if individual {
                     if symbols {
-                        for p in data.points.iter().filter(|p| p.set == si && shown(p.x.num(), p.y)) {
+                        for p in data.points_in_set(si).filter(|p| shown(p.x.num(), p.y)) {
                             set_marks.push(marker(shape, x_px(p.x.num()), y_px(p.y), theme.marker_size, color));
                         }
                     }
@@ -831,7 +843,7 @@ fn emit(data: &PlotData, spec: &GraphSpec, theme: &Theme, lay: &Layout, brackets
             }
             if data.kind == GraphKind::Qq {
                 for si in 0..data.sets.len() {
-                    let mut ys: Vec<f64> = data.points.iter().filter(|p| p.set == si).map(|p| p.y).collect();
+                    let mut ys: Vec<f64> = data.points_in_set(si).map(|p| p.y).collect();
                     ys.sort_by(f64::total_cmp);
                     // Robust line through the first and third quartiles, as Prism draws it.
                     let (q1, q3) = (crate::describe::percentile_sorted(&ys, 0.25), crate::describe::percentile_sorted(&ys, 0.75));

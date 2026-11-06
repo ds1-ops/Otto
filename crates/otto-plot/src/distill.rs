@@ -89,6 +89,16 @@ pub struct PlotData {
     pub set_parts: Vec<Vec<String>>,
     pub points: Vec<PlotPoint>,
     pub groups: Vec<GroupStats>,
+    /// Where each (data set, X) group's points sit in `points`, and where each data set's
+    /// do. Asking every point whether it belongs to a group was a pass over the whole
+    /// graph per group, which is quadratic as soon as a graph has as many groups as it has
+    /// points -- an XY graph of any size. `summarize` was already grouped in one pass for
+    /// the same reason; its readers were not. The order inside a bucket, and the order of
+    /// `points` itself, are untouched: `point_labels` is indexed in step with it.
+    by_group: HashMap<(usize, GroupKey), Vec<usize>>,
+    by_set: Vec<Vec<usize>>,
+    /// Where each (data set, X) group sits in `groups`.
+    group_at: HashMap<(usize, GroupKey), usize>,
 }
 
 impl PlotData {
@@ -144,7 +154,19 @@ impl PlotData {
 
     /// Points belonging to one bar/symbol group.
     pub fn points_of<'a>(&'a self, g: &'a GroupStats) -> impl Iterator<Item = &'a PlotPoint> + 'a {
-        self.points.iter().filter(move |p| p.set == g.set && p.x == g.x)
+        let bucket = group_key(g.x).and_then(|k| self.by_group.get(&(g.set, k)));
+        bucket.into_iter().flatten().map(move |&i| &self.points[i])
+    }
+
+    /// The points of one data set, in the order they appear in `points`.
+    pub fn points_in_set(&self, set: usize) -> impl Iterator<Item = &PlotPoint> + '_ {
+        self.by_set.get(set).into_iter().flatten().map(move |&i| &self.points[i])
+    }
+
+    /// The summary of one bar: the group at this X in this data set, if there is one.
+    pub fn group_at(&self, set: usize, x: XValue) -> Option<&GroupStats> {
+        let i = *self.group_at.get(&(set, group_key(x)?))?;
+        self.groups.get(i)
     }
 }
 
@@ -635,6 +657,21 @@ pub fn distill(spec: &GraphSpec, table: &DataTable) -> Result<PlotData, PlotErro
         }
     });
 
+    // Built once here so that every reader -- drawing, brackets, the statistics engine --
+    // can reach a group's points without walking the whole graph.
+    let mut by_group: HashMap<(usize, GroupKey), Vec<usize>> = HashMap::new();
+    let mut by_set: Vec<Vec<usize>> = vec![Vec::new(); sets.len()];
+    for (i, p) in points.iter().enumerate() {
+        if let Some(k) = group_key(p.x) {
+            by_group.entry((p.set, k)).or_default().push(i);
+        }
+        if let Some(b) = by_set.get_mut(p.set) {
+            b.push(i);
+        }
+    }
+    let group_at =
+        groups.iter().enumerate().filter_map(|(i, g)| Some(((g.set, group_key(g.x)?), i))).collect();
+
     Ok(PlotData {
         kind,
         summary: spec.summary,
@@ -656,6 +693,9 @@ pub fn distill(spec: &GraphSpec, table: &DataTable) -> Result<PlotData, PlotErro
         replicates,
         points,
         groups,
+        by_group,
+        by_set,
+        group_at,
     })
 }
 
