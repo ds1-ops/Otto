@@ -99,6 +99,27 @@ impl Rendered {
 }
 
 /// Distills and draws a graph with the default Prism theme.
+/// How many plotted values a log axis cannot show. A logarithm has no answer for zero or
+/// a negative number, so those rows are left off the graph rather than drawn at the edge
+/// -- which is right, but has to be said out loud: a bar whose zeros have quietly gone
+/// missing reads as though they were never measured. Counting them is what lets the app
+/// and the tool reply say so.
+///
+/// The honest ways out are to plot the values on a linear axis, or to transform the column
+/// first (`table_add_computed` with `log10(x + 1)`, say) and plot that, which is a decision
+/// about the data and so belongs to the user rather than to the axis.
+pub fn hidden_by_log(data: &PlotData, spec: &GraphSpec) -> usize {
+    let y_log = spec.y_axis.scale.is_log();
+    let x_log = spec.x_axis.scale.is_log() && data.kind.is_xy();
+    if !y_log && !x_log {
+        return 0;
+    }
+    data.points
+        .iter()
+        .filter(|p| (y_log && !spec.y_axis.scale.forward(p.y).is_finite()) || (x_log && !spec.x_axis.scale.forward(p.x.num()).is_finite()))
+        .count()
+}
+
 pub fn render(spec: &GraphSpec, table: &DataTable) -> Result<Rendered, PlotError> {
     render_with(spec, table, &[])
 }

@@ -223,8 +223,14 @@ impl Engine {
         match drawn {
             Ok(r) => {
                 let (w, h) = r.size_mm();
+                let hidden = otto_plot::hidden_by_log(&r.data, g);
+                let note = match hidden {
+                    0 => String::new(),
+                    1 => ". 1 value is not on the graph: a log axis cannot show zero or a negative number".to_string(),
+                    n => format!(". {n} values are not on the graph: a log axis cannot show zero or a negative number"),
+                };
                 (format!(
-                    "{} \"{}\": {} of {} ({} points, {:.1} × {:.1} mm figure)",
+                    "{} \"{}\": {} of {} ({} points, {:.1} × {:.1} mm figure){note}",
                     g.id,
                     g.name,
                     g.kind.label(),

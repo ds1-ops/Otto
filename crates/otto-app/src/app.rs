@@ -221,9 +221,17 @@ pub struct Plotted {
 pub const GRAPH_SCROLL: &str = "graph-scroll";
 pub const PLOTTED_SCROLL: &str = "plotted-scroll";
 
-/// What a worker thread hands back: the graph it drew, its coloured data sets, and either
-/// the SVG with the figure size in points or why it could not be drawn.
-pub type RenderedGraph = (String, Vec<String>, Result<(String, f64, f64, f64), String>);
+/// What a worker thread hands back.
+#[derive(Clone, Debug)]
+pub struct RenderedGraph {
+    pub graph_id: String,
+    /// The graph's coloured data sets: what the panel offers to put in focus.
+    pub sets: Vec<String>,
+    /// Values a log axis could not place, or `None` when the graph could not be drawn.
+    pub hidden_by_log: Option<usize>,
+    /// The SVG and the figure's width, height and bracket height in points.
+    pub drawn: Result<(String, f64, f64, f64), String>,
+}
 
 /// A rendered graph: SVG and figure size in points.
 pub struct Sheet {
@@ -243,6 +251,8 @@ pub struct Preview {
     pub revision: u64,
     /// Background statistics generation it was drawn with (redrawn when results arrive).
     pub stats: u64,
+    /// Values a log axis could not place, counted while the graph was drawn.
+    pub hidden_by_log: Option<usize>,
     pub result: Result<Sheet, String>,
 }
 
@@ -536,11 +546,16 @@ impl App {
                     otto_r::set_background(true);
                     let engine = otto_engine::Engine::of(project);
                     let rendered = engine.render_graph(&id);
-                    // The coloured data sets come out of the same render: distilling the
-                    // table a second time just to list them was another pass over the data.
+                    // The coloured data sets and the count of values a log axis dropped
+                    // both come out of the same render: asking for either on its own would
+                    // distill the table again.
                     let sets = rendered.as_ref().map(|r| r.data.color_groups().to_vec()).unwrap_or_default();
+                    let hidden = rendered
+                        .as_ref()
+                        .ok()
+                        .and_then(|r| engine.project.graph(&id).map(|g| otto_plot::hidden_by_log(&r.data, g)));
                     let drawn = rendered.map(|r| (r.svg(), r.scene.width, r.scene.height, r.scene.stats_height)).map_err(|e| e.to_string());
-                    (id, sets, drawn)
+                    RenderedGraph { graph_id: id, sets, hidden_by_log: hidden, drawn }
                 })
                 .await
             },
@@ -558,15 +573,24 @@ impl App {
         self.rendering = Some((id.clone(), revision, stats));
         let rendered = self.engine.render_graph(&id);
         let sets = rendered.as_ref().map(|r| r.data.color_groups().to_vec()).unwrap_or_default();
+        let hidden = rendered
+            .as_ref()
+            .ok()
+            .and_then(|r| self.engine.project.graph(&id).map(|g| otto_plot::hidden_by_log(&r.data, g)));
         let drawn = rendered.map(|r| (r.svg(), r.scene.width, r.scene.height, r.scene.stats_height)).map_err(|e| e.to_string());
-        self.finish_render(revision, stats, Some((id, sets, drawn)));
+        self.finish_render(revision, stats, Some(RenderedGraph { graph_id: id, sets, hidden_by_log: hidden, drawn }));
     }
 
     /// Feeds in an answer as if a worker had sent it, so a test can check that one the
     /// data has moved past is dropped.
     #[doc(hidden)]
     pub fn update_rendered_for_test(&mut self, revision: u64, stats: u64) {
-        let drawn = self.rendering.clone().map(|(id, _, _)| (id, Vec::new(), Err("stale".to_string())));
+        let drawn = self.rendering.clone().map(|(graph_id, _, _)| RenderedGraph {
+            graph_id,
+            sets: Vec::new(),
+            hidden_by_log: None,
+            drawn: Err("stale".to_string()),
+        });
         self.finish_render(revision, stats, drawn);
     }
 
@@ -577,7 +601,7 @@ impl App {
             return;
         }
         self.rendering = None;
-        let Some((id, sets, drawn)) = drawn else { return };
+        let Some(RenderedGraph { graph_id: id, sets, hidden_by_log, drawn }) = drawn else { return };
         let result = drawn.map(|(svg, w, h, stats_height)| Sheet {
             handle: svg::Handle::from_memory(svg.into_bytes()),
             width: w as f32,
@@ -587,7 +611,7 @@ impl App {
         // Brackets grow the figure upward: keep the graph itself in view.
         let height = |p: &Preview| p.result.as_ref().map(|s| s.height).ok();
         let before = self.preview.as_ref().filter(|p| p.graph_id == id).and_then(height);
-        let new = Preview { graph_id: id, sets, revision, stats, result };
+        let new = Preview { graph_id: id, sets, revision, stats, hidden_by_log, result };
         if before != height(&new) {
             self.snap_graph = true;
         }
@@ -648,6 +672,13 @@ impl App {
     /// The data sets of a graph the open dialog lists (empty if it lists none).
     pub fn data_sets(&self, graph_id: &str) -> &[(String, usize)] {
         self.sets.get(graph_id).map(|v| v.as_slice()).unwrap_or_default()
+    }
+
+    /// How many of a graph's values its log axis cannot show, if it is the graph drawn.
+    /// Read off the render already in hand rather than distilling the table again.
+    pub fn hidden_by_log(&self, graph_id: &str) -> Option<usize> {
+        let p = self.preview.as_ref().filter(|p| p.graph_id == graph_id)?;
+        p.hidden_by_log
     }
 
     /// Whether "recalculate with the data shown" can work for an out-of-date analysis.

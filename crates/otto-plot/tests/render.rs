@@ -1057,3 +1057,30 @@ fn graphs_without_a_category_axis_are_never_horizontal() {
         assert!(kind.can_be_horizontal(), "{kind:?}");
     }
 }
+
+/// A log axis has no answer for zero or a negative number, so those rows are left off the
+/// graph. The axis fits what remains, and the count says how many went, because a bar
+/// whose zeros quietly disappeared reads as though they were never measured.
+#[test]
+fn a_log_axis_counts_what_it_cannot_show() {
+    let csv = "Condition,Value\nCtrl,0\nCtrl,10\nCtrl,100\nDrug,-5\nDrug,50\nDrug,500\n";
+    let table = table_from_text("T1", "d", csv, true).unwrap();
+    let mut spec = GraphSpec::new("G1", "log", "T1", GraphKind::ColumnBar);
+    spec.x = vec!["Condition".into()];
+    spec.y = vec!["Value".into()];
+
+    let data = otto_plot::distill::distill(&spec, &table).unwrap();
+    assert_eq!(otto_plot::hidden_by_log(&data, &spec), 0, "nothing is hidden on a linear axis");
+
+    spec.y_axis.scale = otto_core::AxisScale::Log10;
+    let data = otto_plot::distill::distill(&spec, &table).unwrap();
+    assert_eq!(otto_plot::hidden_by_log(&data, &spec), 2, "the 0 and the -5");
+    // Every row is still in the data; it is only the drawing that cannot place them.
+    assert_eq!(data.points.len(), 6);
+
+    // The axis fits the values it can show rather than falling back to a default decade.
+    let ticks = otto_plot::draw::y_axis_ticks(&data, &spec, &otto_plot::theme::Theme::default());
+    let (lo, hi) = ticks.data_range();
+    assert!(lo <= 10.0 && hi >= 500.0, "axis {lo}..{hi} should cover the positive values");
+    assert!(lo > 0.0, "a log axis cannot start at zero");
+}

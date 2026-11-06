@@ -62,6 +62,12 @@ pub fn caption<'a>(s: impl text::IntoFragment<'a>) -> text::Text<'a> {
     text(s).size(11).color(style::MUTED)
 }
 
+/// A caption for something the user should know about the graph but that is not an error:
+/// the data is fine, the drawing just cannot show all of it.
+pub fn note<'a>(s: impl text::IntoFragment<'a>) -> text::Text<'a> {
+    text(s).size(11).color(style::WARNING)
+}
+
 /// Cuts a label to `max` characters with an ellipsis. Pick lists and other widgets
 /// that wrap their text would otherwise grow a panel row to two or three lines.
 pub fn elide(s: &str, max: usize) -> String {

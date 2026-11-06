@@ -1139,6 +1139,14 @@ fn axes_section<'a>(app: &'a App, spec: &'a GraphSpec) -> El<'a> {
         field("Y labels", numbers_pick(spec, Axis::Y)),
     ]
     .spacing(8);
+    // A log axis drops zeros and negatives. Saying how many went, right under the scale
+    // that did it, so a bar that lost its zeros is not mistaken for one that was empty.
+    if let Some(n) = app.hidden_by_log(&spec.id).filter(|&n| n > 0) {
+        let values = if n == 1 { "value is".to_string() } else { format!("{n} values are") };
+        col = col.push(crate::view::note(format!(
+            "{values} not on the graph: a log axis cannot show zero or a negative number.              Plot on a linear axis, or add a computed column such as log10(x + 1) and plot that."
+        )));
+    }
     if spec.kind.is_xy() {
         col = col.push(field("X scale", scale_pick(spec, Axis::X)));
         col = col.push(field("X labels", numbers_pick(spec, Axis::X)));
