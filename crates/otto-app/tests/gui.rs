@@ -592,6 +592,16 @@ fn import_wizard_sorts_out_a_messy_file() {
     assert_eq!(s.preview.data_rows, 3);
     snapshot(&app, "import-wizard");
 
+    // This file is wide: a column per dose. Melting it gives the shape a graph plots
+    // from, with Well carried down so each measurement still knows its row.
+    update(&mut app, Message::Dialog(DialogMsg::ImportUnpivot(true)));
+    let Some(Dialog::Import(s)) = &app.dialog else { panic!("still open") };
+    let u = s.options.unpivot.as_ref().expect("melting is on");
+    assert_eq!(u.keep, ["Well"], "the leading non-numeric column is guessed as the identifier");
+    update(&mut app, Message::Dialog(DialogMsg::ImportUnpivotName("Dose".into())));
+    snapshot(&app, "import-wizard-unpivot");
+
+    update(&mut app, Message::Dialog(DialogMsg::ImportUnpivot(false)));
     update(&mut app, Message::Dialog(DialogMsg::ImportOk));
     assert!(app.dialog.is_none(), "OK closes the wizard");
     let t = &app.engine.project.tables[0];

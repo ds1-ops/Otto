@@ -448,6 +448,20 @@ impl Engine {
                 t.add_column(col, a.at)?;
                 Ok(Outcome::msg(format!("Added {} column \"{}\" to \"{}\"", a.kind.label().to_lowercase(), a.name.trim(), t.name)))
             }
+            TableUnpivot(a) => {
+                let ti = self.editable_table_idx(&a.table)?;
+                let t = &self.project.tables[ti];
+                let (was_rows, was_cols) = (t.nrows, t.ncols());
+                let long = otto_core::unpivot::unpivot(t, &a.unpivot)?;
+                let (rows, cols) = (long.nrows, long.ncols());
+                let name = long.name.clone();
+                self.project.tables[ti] = long;
+                Ok(Outcome::msg(format!(
+                    "Turned \"{name}\" long: {was_rows} rows x {was_cols} columns became {rows} rows x {cols} columns,                      with the melted column names in \"{}\" and their values in \"{}\"",
+                    a.unpivot.name_column(),
+                    a.unpivot.value_column()
+                )))
+            }
             TableAddComputed(a) => {
                 let ti = self.editable_table_idx(&a.table)?;
                 let t = &mut self.project.tables[ti];

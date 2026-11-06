@@ -365,6 +365,15 @@ pub struct DeleteRowsArgs {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct UnpivotArgs {
+    #[serde(default)]
+    pub table: Option<String>,
+    #[serde(flatten)]
+    pub unpivot: otto_core::unpivot::Unpivot,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct AddComputedArgs {
     #[serde(default)]
     pub table: Option<String>,
@@ -1650,6 +1659,13 @@ commands! {
     TableRenameColumn = "table_rename_column" (RenameColumnArgs) [true, false];
     /// Change a column's type (numeric / categorical / text).
     TableSetColumnType = "table_set_column_type" (SetColumnTypeArgs) [true, false];
+    /// Turn a wide table long: one row per measurement instead of one column per
+    /// condition. `keep` names the columns that identify a row (Donor, Well, Timepoint);
+    /// every other column is melted into a column of names and a column of values, which
+    /// is the shape Otto plots and tests from. The kept columns repeat down each block,
+    /// so a measurement still knows which subject it came from -- which is what a paired
+    /// test and one line per subject need. Replaces the table in place.
+    TableUnpivot = "table_unpivot" (UnpivotArgs) [true, false];
     /// Add a column computed from the others, one value per row: "log10(IL2 + 1)",
     /// "(Treated - Control) / Control * 100", "IL2 / IFNg", "[Tumor weight] / 1000".
     /// Arithmetic is + - * / ^ with the usual precedence; the functions are log10, log2,

@@ -230,11 +230,58 @@ fn import_view(s: &ImportState) -> El<'_> {
         s.options.decimal,
         DialogMsg::ImportDecimal,
     ));
+    // Wide data -- one column per condition -- becomes one row per measurement, which is
+    // the shape a graph picks X and Y from and a test compares groups in.
+    settings = settings.push(
+        checkbox(s.options.unpivot.is_some())
+            .label("One row per measurement")
+            .size(15)
+            .text_size(12.5)
+            .on_toggle(|on| Message::Dialog(DialogMsg::ImportUnpivot(on))),
+    );
+    if let Some(u) = &s.options.unpivot {
+        settings = settings.push(caption(
+            "Tick the columns that say which row a measurement belongs to (donor, well, timepoint). Every other column is melted into one column of names and one of values.",
+        ));
+        settings = settings.push(
+            row![
+                text_input("Condition", u.name_column())
+                    .on_input(|v| Message::Dialog(DialogMsg::ImportUnpivotName(v)))
+                    .size(12.5)
+                    .padding([5, 7]),
+                text_input("Value", u.value_column())
+                    .on_input(|v| Message::Dialog(DialogMsg::ImportUnpivotValue(v)))
+                    .size(12.5)
+                    .padding([5, 7]),
+            ]
+            .spacing(6),
+        );
+        settings = settings.push(
+            checkbox(u.drop_blank)
+                .label("Leave out blank measurements")
+                .size(15)
+                .text_size(12.5)
+                .on_toggle(|on| Message::Dialog(DialogMsg::ImportUnpivotDropBlank(on))),
+        );
+    }
 
     let p = &s.preview;
     let summary = match &s.error {
         Some(_) => String::new(),
-        None => format!("{} columns of {} imported, {} data rows", p.include.iter().filter(|&&on| on).count(), p.names.len(), p.data_rows),
+        None => {
+            let taken = p.include.iter().filter(|&&on| on).count();
+            let base = format!("{taken} columns of {}, {} data rows", p.names.len(), p.data_rows);
+            // The grid below shows the file as it reads; melting changes the shape, so
+            // the summary says what will actually come out.
+            match &s.options.unpivot {
+                Some(u) => {
+                    let kept = p.names.iter().zip(&p.include).filter(|(n, &on)| on && u.keep.contains(n)).count();
+                    let melted = taken.saturating_sub(kept);
+                    format!("{base} → {} rows × {} columns once melted", p.data_rows * melted, kept + 2)
+                }
+                None => format!("{base} imported"),
+            }
+        }
     };
 
     // Every column is one fixed-width strip: the name it would get, the type, whether to
@@ -270,7 +317,13 @@ fn import_view(s: &ImportState) -> El<'_> {
         container(caption(s).size(11)).height(h).width(ROLE).padding([0, 4]).align_y(Alignment::Center).into()
     };
     let labels = column![
-        column![head_label("Column", HEAD_H), head_label("Type", TYPE_H), head_label("Import", PICK_H)].spacing(2),
+        column![
+            head_label("Column", HEAD_H),
+            head_label("Type", TYPE_H),
+            head_label("Import", PICK_H),
+            head_label(if s.options.unpivot.is_some() { "Identifies row" } else { "" }, if s.options.unpivot.is_some() { PICK_H } else { 0.0 }),
+        ]
+        .spacing(2),
         roles,
     ]
     .spacing(6)
@@ -317,6 +370,17 @@ fn import_view(s: &ImportState) -> El<'_> {
                     .height(PICK_H)
                     .width(CELL)
                     .padding([0, 6]),
+                container(match &s.options.unpivot {
+                    Some(u) => {
+                        let kept = u.keep.contains(&name.to_string());
+                        let n = name.to_string();
+                        El::from(checkbox(kept).size(14).on_toggle(move |on| Message::Dialog(DialogMsg::ImportUnpivotKeep(n.clone(), on))))
+                    }
+                    None => space().into(),
+                })
+                .height(if s.options.unpivot.is_some() { PICK_H } else { 0.0 })
+                .width(CELL)
+                .padding([0, 6]),
             ]
             .spacing(2),
             cells,
@@ -547,6 +611,11 @@ pub enum DialogMsg {
     ImportColumnKind(usize, Option<ColumnType>),
     /// Import wizard: whether column `i` is imported.
     ImportColumnInclude(usize, bool),
+    ImportUnpivot(bool),
+    ImportUnpivotKeep(String, bool),
+    ImportUnpivotName(String),
+    ImportUnpivotValue(String),
+    ImportUnpivotDropBlank(bool),
     ImportOk,
 }
 
@@ -820,6 +889,67 @@ impl App {
             }
             DialogMsg::ImportRole(i, role) => self.import_setting(move |o| o.set_role(i, role), false),
             DialogMsg::ImportColumnKind(i, kind) => self.import_setting(move |o| o.set_column(i, |c| c.kind = kind), false),
+            DialogMsg::ImportUnpivot(on) => {
+                // Turning it on guesses the identifying columns: the leading ones that
+                // are not measurements, which is what an identifier usually looks like.
+                let keep = match &self.dialog {
+                    Some(Dialog::Import(s)) if on => s
+                        .preview
+                        .names
+                        .iter()
+                        .zip(&s.preview.kinds)
+                        .take_while(|(_, k)| **k != otto_core::ColumnType::Numeric)
+                        .map(|(n, _)| n.clone())
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                self.import_setting(
+                    move |o| {
+                        o.unpivot = on.then_some(otto_core::unpivot::Unpivot {
+                            keep,
+                            name_column: None,
+                            value_column: None,
+                            drop_blank: false,
+                        })
+                    },
+                    false,
+                );
+            }
+            DialogMsg::ImportUnpivotKeep(name, on) => self.import_setting(
+                move |o| {
+                    if let Some(u) = &mut o.unpivot {
+                        u.keep.retain(|k| *k != name);
+                        if on {
+                            u.keep.push(name);
+                        }
+                    }
+                },
+                false,
+            ),
+            DialogMsg::ImportUnpivotName(v) => self.import_setting(
+                move |o| {
+                    if let Some(u) = &mut o.unpivot {
+                        u.name_column = Some(v);
+                    }
+                },
+                false,
+            ),
+            DialogMsg::ImportUnpivotValue(v) => self.import_setting(
+                move |o| {
+                    if let Some(u) = &mut o.unpivot {
+                        u.value_column = Some(v);
+                    }
+                },
+                false,
+            ),
+            DialogMsg::ImportUnpivotDropBlank(on) => self.import_setting(
+                move |o| {
+                    if let Some(u) = &mut o.unpivot {
+                        u.drop_blank = on;
+                    }
+                },
+                false,
+            ),
             DialogMsg::ImportColumnInclude(i, on) => self.import_setting(move |o| o.set_column(i, |c| c.include = on), false),
             DialogMsg::ImportOk => {
                 let Some(Dialog::Import(s)) = &self.dialog else { return };

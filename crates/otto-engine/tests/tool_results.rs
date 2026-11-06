@@ -279,3 +279,41 @@ fn a_formula_naming_an_unknown_column_is_refused() {
     assert!(err.contains("no column called 'Missing'"), "{err}");
     assert_eq!(e.project.tables[0].ncols(), 1, "nothing was added");
 }
+
+/// Wide data -- one column per condition -- melts into the long shape a graph and a
+/// paired test can both work from, on the way in or afterwards.
+#[test]
+fn a_wide_file_can_be_melted_into_a_long_table() {
+    let text = "Donor,Ctrl,DrugA,DrugB\nD01,1.2,3.4,5.6\nD02,1.9,3.1,6.0\nD03,,2.8,5.1\n";
+
+    // On import.
+    let mut e = Engine::new();
+    e.call(
+        "table_import_text",
+        json!({ "text": text, "name": "W", "options": { "unpivot": { "keep": ["Donor"], "name_column": "Condition" } } }),
+    )
+    .unwrap();
+    let t = &e.project.tables[0];
+    assert_eq!(t.ncols(), 3);
+    assert_eq!(t.nrows, 9);
+    assert_eq!(t.columns.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["Donor", "Condition", "Value"]);
+
+    // The kept column repeats, so a paired test can still match on it.
+    e.call("graph_create", json!({ "kind": "column_bar", "x": "Condition", "y": ["Value"] })).unwrap();
+    let r = e.render_graph("G1").unwrap();
+    assert_eq!(r.data.x_levels, ["Ctrl", "DrugA", "DrugB"]);
+    assert_eq!(r.data.points.len(), 8, "the one blank is not a point");
+
+    // And afterwards, on a table already imported.
+    let mut e2 = Engine::new();
+    e2.call("table_import_text", json!({ "text": text, "name": "W" })).unwrap();
+    assert_eq!(e2.project.tables[0].ncols(), 4);
+    let out = e2.call("table_unpivot", json!({ "keep": ["Donor"], "drop_blank": true })).unwrap();
+    assert!(out.message.contains("8 rows"), "{}", out.message);
+    assert_eq!(e2.project.tables[0].nrows, 8);
+
+    // Undo puts the wide table back.
+    e2.call("undo", json!({})).unwrap();
+    assert_eq!(e2.project.tables[0].ncols(), 4);
+    assert_eq!(e2.project.tables[0].nrows, 3);
+}

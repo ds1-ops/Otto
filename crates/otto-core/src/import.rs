@@ -216,6 +216,11 @@ pub struct ImportOptions {
     /// Per column, left to right. Columns past the end are included and inferred.
     #[serde(default)]
     pub columns: Vec<ColumnOption>,
+    /// Turn the table long on the way in: one row per measurement, with the melted
+    /// column names in a column of their own. Applied after the columns are read, so
+    /// `keep` names them as they appear in the file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unpivot: Option<crate::unpivot::Unpivot>,
 }
 
 impl Default for ImportOptions {
@@ -226,6 +231,7 @@ impl Default for ImportOptions {
             decimal: Decimal::default(),
             rows: Self::default_rows(),
             columns: Vec::new(),
+            unpivot: None,
         }
     }
 }
@@ -455,6 +461,10 @@ pub fn table_from_grid(id: &str, name: &str, grid: Vec<Vec<RawCell>>, options: &
     }
     if table.columns.is_empty() {
         return Err(CoreError::Import("no columns found".into()));
+    }
+    // Last, so `keep` names the columns as they read in the file.
+    if let Some(u) = &options.unpivot {
+        return crate::unpivot::unpivot(&table, u);
     }
     Ok(table)
 }

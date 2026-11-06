@@ -6,6 +6,7 @@ pub mod import;
 pub mod project;
 pub mod spec;
 pub mod table;
+pub mod unpivot;
 
 pub use project::Project;
 pub use spec::*;
