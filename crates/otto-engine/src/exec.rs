@@ -657,6 +657,23 @@ impl Engine {
                 let gi = self.graph_idx(&a.graph)?;
                 Ok(self.graph_outcome(gi, "Formatted"))
             }
+            GraphSetOrientation(a) => {
+                let gi = self.graph_idx(&a.graph)?;
+                let kind = self.project.graphs[gi].kind;
+                if a.horizontal && !kind.can_be_horizontal() {
+                    return Err(EngineError::Invalid(format!(
+                        "a {} has no category axis to swap; bar, box and violin graphs can be turned on their side",
+                        kind.label().to_lowercase()
+                    )));
+                }
+                self.project.graphs[gi].horizontal = a.horizontal;
+                let mut out = self.graph_outcome(gi, if a.horizontal { "Laid on its side" } else { "Stood up" });
+                // Say it rather than let the brackets quietly disappear.
+                if a.horizontal && !self.graph_analyses(&self.project.graphs[gi].id.clone()).is_empty() {
+                    out.message.push_str(". Significance brackets are not drawn on a graph lying on its side; the comparisons are still in the results");
+                }
+                Ok(out)
+            }
             GraphSetSummary(a) => {
                 let gi = self.quick_graph_idx(&a.graph, "bars, symbols and error bars")?;
                 let g = &mut self.project.graphs[gi];

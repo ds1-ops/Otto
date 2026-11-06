@@ -43,6 +43,8 @@ enum XModel {
 
 struct Layout {
     frame: Frame,
+    /// Bars run left to right, categories down the side.
+    horizontal: bool,
     width: f64,
     height: f64,
     y: AxisTicks,
@@ -55,6 +57,61 @@ struct Layout {
     legend: bool,
     /// Width of each legend column (pt).
     legend_cols: Vec<f64>,
+}
+
+/// Turns a bar graph on its side.
+///
+/// The bars, boxes, violins, points and error bars are built as they always were, with the
+/// categories across and the values up, and then reflected into the frame's other
+/// diagonal: a category's distance from the left becomes its distance from the top, and a
+/// value's height above the foot becomes its distance from the left. Doing it this way
+/// means the beeswarm, the stacking, the whiskers and the kernel densities are the same
+/// code in both directions, and a marker stays a circle because only its centre moves.
+///
+/// Only the data layers go through this -- they hold no text, which would come out
+/// sideways. The axes, their labels and the legend are drawn where they belong instead.
+#[derive(Clone, Copy)]
+struct Transpose {
+    frame: Frame,
+}
+
+impl Transpose {
+    fn point(&self, x: f64, y: f64) -> (f64, f64) {
+        let f = self.frame;
+        let cat = if f.width == 0.0 { 0.0 } else { (x - f.left) / f.width };
+        let val = if f.height == 0.0 { 0.0 } else { (f.bottom() - y) / f.height };
+        (f.left + val * f.width, f.top + cat * f.height)
+    }
+
+    fn items(&self, items: Vec<Item>) -> Vec<Item> {
+        items.into_iter().map(|i| self.item(i)).collect()
+    }
+
+    fn item(&self, item: Item) -> Item {
+        let pts = |v: Vec<(f64, f64)>| v.into_iter().map(|(x, y)| self.point(x, y)).collect();
+        match item {
+            Item::Group { id, items } => Item::Group { id, items: self.items(items) },
+            Item::Line { x1, y1, x2, y2, stroke } => {
+                let (x1, y1) = self.point(x1, y1);
+                let (x2, y2) = self.point(x2, y2);
+                Item::Line { x1, y1, x2, y2, stroke }
+            }
+            Item::Polyline { points, stroke } => Item::Polyline { points: pts(points), stroke },
+            Item::Polygon { points, fill, stroke } => Item::Polygon { points: pts(points), fill, stroke },
+            // Both corners move, and the rectangle is written from whichever is now upper-left.
+            Item::Rect { x, y, w, h, fill, stroke } => {
+                let (ax, ay) = self.point(x, y);
+                let (bx, by) = self.point(x + w, y + h);
+                Item::Rect { x: ax.min(bx), y: ay.min(by), w: (bx - ax).abs(), h: (by - ay).abs(), fill, stroke }
+            }
+            // A symbol keeps its size and shape; only where it sits changes.
+            Item::Circle { cx, cy, r, fill, stroke } => {
+                let (cx, cy) = self.point(cx, cy);
+                Item::Circle { cx, cy, r, fill, stroke }
+            }
+            Item::Text { .. } => item,
+        }
+    }
 }
 
 fn has_error(data: &PlotData) -> bool {
@@ -154,7 +211,11 @@ pub fn draw_full(data: &PlotData, spec: &GraphSpec, theme: &Theme, brackets: &[B
     }
     let mut placed = Vec::new();
     let mut stats_height = 0.0;
-    if !brackets.is_empty() && matches!(lay.x, XModel::Categorical { .. }) {
+    // Brackets are stacked above the bars and their stars read along the value axis. On a
+    // graph lying on its side that whole arrangement turns through ninety degrees, which
+    // is its own layout problem -- so they are left off rather than drawn in the wrong
+    // place, and `graph_set_orientation` says so.
+    if !brackets.is_empty() && !lay.horizontal && matches!(lay.x, XModel::Categorical { .. }) {
         placed = place_brackets(data, &lay, brackets, theme);
         // Grow the top margin until the highest bracket text has the usual padding above it.
         let highest = placed.iter().map(|p| p.text_top).fold(0.0, f64::min);
@@ -328,7 +389,11 @@ fn layout(data: &PlotData, spec: &GraphSpec, theme: &Theme, ext: &Extents, w: f6
     let (lo, hi) = ext.y;
     // Bars start at 0; a log axis has no zero, so it keeps the data's own range.
     let (lo, hi) = if y_scale.is_log() { (lo, hi) } else { with_zero(lo, hi, kind.has_bars()) };
-    let y = scaled_ticks(lo, hi, target_intervals(h), spec.y_axis.min, spec.y_axis.max, y_scale).numbered(spec.y_axis.numbers);
+    // Turned on its side, the value axis runs along the foot and the categories down the
+    // side, so each is fitted to the edge it now occupies.
+    let horizontal = spec.horizontal && kind.can_be_horizontal();
+    let (val_edge, cat_edge) = if horizontal { (w, h) } else { (h, w) };
+    let y = scaled_ticks(lo, hi, target_intervals(val_edge), spec.y_axis.min, spec.y_axis.max, y_scale).numbered(spec.y_axis.numbers);
     let y_labels = y.labels();
     let y_label_w = y_labels.iter().map(|l| text_width(l, fs)).fold(0.0, f64::max);
 
@@ -348,7 +413,7 @@ fn layout(data: &PlotData, spec: &GraphSpec, theme: &Theme, ext: &Extents, w: f6
             // Survival curves start at time 0.
             with_zero(lo, hi, kind == GraphKind::Survival)
         };
-        XModel::Numeric(scaled_ticks(lo, hi, target_intervals(w), spec.x_axis.min, spec.x_axis.max, x_scale).numbered(spec.x_axis.numbers))
+        XModel::Numeric(scaled_ticks(lo, hi, target_intervals(cat_edge), spec.x_axis.min, spec.x_axis.max, x_scale).numbered(spec.x_axis.numbers))
     } else {
         categorical_model(data, theme)
     };
@@ -357,8 +422,9 @@ fn layout(data: &PlotData, spec: &GraphSpec, theme: &Theme, ext: &Extents, w: f6
         XModel::Categorical { inner, .. } => inner.iter().map(|l| (l.pos, l.text.clone())).collect(),
     };
     let rotate_x = match &x {
-        XModel::Categorical { inner, .. } => inner.iter().any(|l| text_width(&l.text, fs) > l.span * w * 0.95),
-        XModel::Numeric(_) => false,
+        // Down the side each label has a whole row to itself and is written straight.
+        XModel::Categorical { inner, .. } if !horizontal => inner.iter().any(|l| text_width(&l.text, fs) > l.span * w * 0.95),
+        _ => false,
     };
     let max_xw = x_labels.iter().map(|(_, l)| text_width(l, fs)).fold(0.0, f64::max);
     let inner_block = if rotate_x { COS45 * (cap + max_xw + desc) } else { cap + desc };
@@ -390,19 +456,33 @@ fn layout(data: &PlotData, spec: &GraphSpec, theme: &Theme, ext: &Extents, w: f6
     let legend_w = legend_cols.iter().sum::<f64>() + legend_cols.len().saturating_sub(1) as f64 * LEGEND_COL_GAP;
     let legend_h = data.sets.len().min(LEGEND_ROWS) as f64 * theme.legend_row;
 
-    // Margins.
+    // Margins. Whichever axis runs down the side needs room for its widest label and its
+    // title; the one along the foot needs a line of text and its own title underneath.
     let y_title_w = if data.y_title.is_empty() { 0.0 } else { ASCENT * fs + desc + theme.title_gap };
-    let mut left = theme.pad + y_title_w + y_label_w + theme.label_gap + theme.tick_len;
-    for (pos, label) in &x_labels {
-        let lw = text_width(label, fs);
-        let overhang = if rotate_x { COS45 * lw + 0.5 * COS45 * cap } else { lw / 2.0 };
-        left = left.max(theme.pad + overhang - pos * w);
-    }
     let x_title_h = if data.x_title.is_empty() { 0.0 } else { theme.title_gap + cap + desc };
-    let bottom = theme.tick_len + theme.label_gap + inner_block + x_title_h + theme.pad;
+    let (mut left, bottom);
+    if horizontal {
+        // Categories down the side, values along the foot.
+        let x_title_w = if data.x_title.is_empty() { 0.0 } else { ASCENT * fs + desc + theme.title_gap };
+        let cat_label_w = x_labels.iter().map(|(_, l)| text_width(l, fs)).fold(0.0, f64::max);
+        left = theme.pad + x_title_w + cat_label_w + theme.label_gap + theme.tick_len;
+        let y_title_h = if data.y_title.is_empty() { 0.0 } else { theme.title_gap + cap + desc };
+        bottom = theme.tick_len + theme.label_gap + cap + desc + y_title_h + theme.pad;
+    } else {
+        left = theme.pad + y_title_w + y_label_w + theme.label_gap + theme.tick_len;
+        for (pos, label) in &x_labels {
+            let lw = text_width(label, fs);
+            let overhang = if rotate_x { COS45 * lw + 0.5 * COS45 * cap } else { lw / 2.0 };
+            left = left.max(theme.pad + overhang - pos * w);
+        }
+        bottom = theme.tick_len + theme.label_gap + inner_block + x_title_h + theme.pad;
+    }
     let top = theme.pad + (cap / 2.0).max(theme.marker_size / 2.0) + extra_top;
     let right = if legend {
         theme.legend_gap + legend_w + theme.pad
+    } else if horizontal {
+        // The last value label is centred on the right-hand end of the axis.
+        theme.pad + y_labels.last().map_or(0.0, |l| text_width(l, fs) / 2.0).max(theme.marker_size / 2.0)
     } else {
         let overhang = x_labels
             .iter()
@@ -413,6 +493,7 @@ fn layout(data: &PlotData, spec: &GraphSpec, theme: &Theme, ext: &Extents, w: f6
 
     Layout {
         frame: Frame { left, top, width: w, height: h },
+        horizontal,
         width: left + w + right,
         // A tall legend may reach below the plot area; the figure grows to fit it.
         height: (top + h + bottom).max(if legend { top + legend_h + theme.pad } else { 0.0 }),
@@ -912,6 +993,13 @@ fn emit(data: &PlotData, spec: &GraphSpec, theme: &Theme, lay: &Layout, brackets
         }
     }
 
+    // Everything above was built with the categories across and the values up; on a
+    // horizontal graph it is reflected into the frame's other diagonal before the axes
+    // are drawn around it.
+    if lay.horizontal {
+        data_items = Transpose { frame: f }.items(data_items);
+    }
+
     // Axes first so data drawn on them (e.g. points at 0) stays visible, as in Prism.
     let mut items = Vec::new();
     // Axis frame: one L-shaped line so the corner is clean.
@@ -920,27 +1008,65 @@ fn emit(data: &PlotData, spec: &GraphSpec, theme: &Theme, lay: &Layout, brackets
         items: vec![Item::Polyline { points: vec![(f.left, f.top), (f.left, f.bottom()), (f.right(), f.bottom())], stroke: black }],
     });
 
-    // Y axis ticks, labels and title.
-    let mut yaxis = Vec::new();
+    // The side of the frame carries the values when the graph stands up and the
+    // categories when it lies on its side; the foot carries the other one. Each is drawn
+    // where it belongs rather than the data being rotated under fixed axes.
     let label_x = f.left - theme.tick_len - theme.label_gap;
-    for &v in &lay.y.minors {
-        let y = y_px(v);
-        yaxis.push(Item::Line { x1: f.left - theme.tick_len * 0.55, y1: y, x2: f.left, y2: y, stroke: black });
-    }
-    for (&v, label) in lay.y.ticks.iter().zip(&lay.y_labels) {
-        let y = y_px(v);
-        yaxis.push(Item::Line { x1: f.left - theme.tick_len, y1: y, x2: f.left, y2: y, stroke: black });
-        yaxis.push(text(label_x, y + cap / 2.0, label.clone(), fs, Anchor::End, 0.0));
-    }
-    if !data.y_title.is_empty() {
-        let x = label_x - lay.y_label_w - theme.title_gap - desc;
-        yaxis.push(text(x, f.top + f.height / 2.0, data.y_title.clone(), fs, Anchor::Middle, -90.0));
+    let side_tick = |pos: f64, label: Option<&String>, minor: bool, out: &mut Vec<Item>| {
+        let y = f.top + pos * f.height;
+        let len = if minor { theme.tick_len * 0.55 } else { theme.tick_len };
+        out.push(Item::Line { x1: f.left - len, y1: y, x2: f.left, y2: y, stroke: black });
+        if let Some(label) = label {
+            out.push(text(label_x, y + cap / 2.0, label.clone(), fs, Anchor::End, 0.0));
+        }
+    };
+    let mut yaxis = Vec::new();
+    if lay.horizontal {
+        // Categories down the side, the first at the top, each label written straight.
+        for (pos, label) in &lay.x_labels {
+            side_tick(*pos, Some(label), false, &mut yaxis);
+        }
+        if !data.x_title.is_empty() {
+            let widest = lay.x_labels.iter().map(|(_, l)| text_width(l, fs)).fold(0.0, f64::max);
+            let x = label_x - widest - theme.title_gap - desc;
+            yaxis.push(text(x, f.top + f.height / 2.0, data.x_title.clone(), fs, Anchor::Middle, -90.0));
+        }
+    } else {
+        for &v in &lay.y.minors {
+            side_tick(1.0 - lay.y.frac(v), None, true, &mut yaxis);
+        }
+        for (&v, label) in lay.y.ticks.iter().zip(&lay.y_labels) {
+            side_tick(1.0 - lay.y.frac(v), Some(label), false, &mut yaxis);
+        }
+        if !data.y_title.is_empty() {
+            let x = label_x - lay.y_label_w - theme.title_gap - desc;
+            yaxis.push(text(x, f.top + f.height / 2.0, data.y_title.clone(), fs, Anchor::Middle, -90.0));
+        }
     }
     items.push(Item::Group { id: "y-axis".into(), items: yaxis });
 
-    // X axis ticks, labels and title.
+    // The foot of the frame.
     let mut xaxis = Vec::new();
     let y0 = f.bottom() + theme.tick_len + theme.label_gap;
+    if lay.horizontal {
+        // Values along the foot, read like any numeric axis.
+        for &v in &lay.y.minors {
+            let x = f.left + lay.y.frac(v) * f.width;
+            xaxis.push(Item::Line { x1: x, y1: f.bottom(), x2: x, y2: f.bottom() + theme.tick_len * 0.55, stroke: black });
+        }
+        for (&v, label) in lay.y.ticks.iter().zip(&lay.y_labels) {
+            let x = f.left + lay.y.frac(v) * f.width;
+            xaxis.push(Item::Line { x1: x, y1: f.bottom(), x2: x, y2: f.bottom() + theme.tick_len, stroke: black });
+            xaxis.push(text(x, y0 + cap, label.clone(), fs, Anchor::Middle, 0.0));
+        }
+        if !data.y_title.is_empty() {
+            let y = y0 + cap + desc + theme.title_gap + cap;
+            xaxis.push(text(f.left + f.width / 2.0, y, data.y_title.clone(), fs, Anchor::Middle, 0.0));
+        }
+        items.push(Item::Group { id: "x-axis".into(), items: xaxis });
+        items.extend(data_items);
+        return finish_scene(data, spec, theme, lay, brackets, items);
+    }
     if let XModel::Numeric(t) = &lay.x {
         for &v in &t.minors {
             let x = f.left + t.frac(v) * f.width;
@@ -962,8 +1088,23 @@ fn emit(data: &PlotData, spec: &GraphSpec, theme: &Theme, lay: &Layout, brackets
     }
     items.push(Item::Group { id: "x-axis".into(), items: xaxis });
     items.extend(data_items);
+    finish_scene(data, spec, theme, lay, brackets, items)
+}
 
-    // Significance brackets: a 1 pt line between bar centres with short end ticks and the stars above.
+/// Significance brackets and the legend go on last, and the scene is closed up. Shared by
+/// both orientations, which part ways only over where the axes go.
+fn finish_scene(
+    data: &PlotData,
+    spec: &GraphSpec,
+    theme: &Theme,
+    lay: &Layout,
+    brackets: &[PlacedBracket],
+    mut items: Vec<Item>,
+) -> Scene {
+    let f = lay.frame;
+    let fs = theme.font_size;
+    let black = Stroke { color: Color::BLACK, width: theme.line_width };
+    // A 1 pt line between bar centres with short end ticks and the stars above.
     if !brackets.is_empty() {
         let mut sig = Vec::new();
         for b in brackets {

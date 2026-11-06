@@ -553,6 +553,15 @@ pub struct GraphFormatArgs {
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct GraphOrientationArgs {
+    #[serde(default)]
+    pub graph: Option<String>,
+    /// True lays the bars on their side, false stands them up again.
+    pub horizontal: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct GraphSummaryArgs {
     #[serde(default)]
     pub graph: Option<String>,
@@ -1645,6 +1654,10 @@ commands! {
     GraphSetFilters = "graph_set_filters" (GraphFiltersArgs) [true, false];
     /// Set the publication format: square (30×30 mm axes), wide (45×30 mm) or ultra_wide (60×30 mm).
     GraphSetFormat = "graph_set_format" (GraphFormatArgs) [true, false];
+    /// Turn a bar, box or violin graph on its side: bars run left to right and the
+    /// categories go down the side, which is the way to fit long category names. Other
+    /// graph kinds have no category axis to swap and refuse it.
+    GraphSetOrientation = "graph_set_orientation" (GraphOrientationArgs) [true, false];
     /// Set bar/symbol center (mean/median), error bars (sd/sem/ci95/range/none), box-plot whiskers (tukey/min_max/pct10_to_90) and XY replicate display (summary = mean ± error, individual = each replicate). Drawing one line per replicate needs the replicate column: set it here or, better, with graph_set_mapping.
     GraphSetSummary = "graph_set_summary" (GraphSummaryArgs) [true, false];
     /// Set an axis title, fixed range, scale (linear, log10, log2 or ln) and/or how its tick labels are written (plain, grouped, scientific, power10, log_value).

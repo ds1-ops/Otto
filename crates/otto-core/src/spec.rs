@@ -205,6 +205,13 @@ impl GraphKind {
         matches!(self, GraphKind::ColumnBar | GraphKind::GroupedInterleaved | GraphKind::GroupedSeparated) || self.is_stacked()
     }
 
+    /// Graphs that can be turned on their side: the ones with a category axis and a value
+    /// axis. A pie has no axes, a heatmap's two axes are both categories, and an XY graph's
+    /// X is a measurement in its own right, so none of them can be flipped.
+    pub fn can_be_horizontal(self) -> bool {
+        self.has_bars() || self.is_distribution()
+    }
+
     /// One slot per X category with no data sets: column bars, boxes, violins and the
     /// slices of a pie.
     pub fn is_column_like(self) -> bool {
@@ -767,6 +774,10 @@ pub struct GraphSpec {
     /// Symbol shape per data set; empty (the default) draws circles everywhere.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub symbols: Vec<Symbol>,
+    /// Bars running left to right, categories down the side. Only bar, box and violin
+    /// graphs can be turned on their side; everything else ignores it.
+    #[serde(default)]
+    pub horizontal: bool,
     /// Box plots: what the whiskers span.
     #[serde(default)]
     pub whiskers: Whiskers,
@@ -824,6 +835,7 @@ impl GraphSpec {
             replicate_by: None,
             heatmap: HeatmapOptions::default(),
             symbols: Vec::new(),
+            horizontal: false,
             whiskers: Whiskers::default(),
             volcano: VolcanoOptions::default(),
             locked: None,

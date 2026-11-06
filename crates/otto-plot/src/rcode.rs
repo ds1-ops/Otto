@@ -563,7 +563,11 @@ pub fn generate(spec: &GraphSpec, data: &PlotData, scene: &Scene, brackets: &[cr
     // by hand, data past it must stop at the axes, so clipping is on.
     let manual = |a: &otto_core::AxisSpec| a.min.is_some() || a.max.is_some();
     let clip = if manual(&spec.y_axis) || (kind.is_xy() && manual(&spec.x_axis)) { "on" } else { "off" };
-    chain.push(format!("coord_cartesian({xlim}ylim = c({}, {}), clip = \"{clip}\")", r_num(ylo), r_num(yhi)));
+    // coord_flip turns the finished graph on its side, which is how ggplot draws a
+    // horizontal bar chart: the aesthetics stay as they are and only the drawing swaps,
+    // exactly as Otto does it.
+    let coord = if spec.horizontal && kind.can_be_horizontal() { "coord_flip" } else { "coord_cartesian" };
+    chain.push(format!("{coord}({xlim}ylim = c({}, {}), clip = \"{clip}\")", r_num(ylo), r_num(yhi)));
     if legend && data.sets.len() > crate::draw::LEGEND_ROWS {
         // Same as Otto: 12 entries per legend column, further columns to the right.
         let aes = if kind.has_bars() { "fill" } else { "colour" };
@@ -595,11 +599,13 @@ pub fn generate(spec: &GraphSpec, data: &PlotData, scene: &Scene, brackets: &[cr
         theme_args.push(format!("panel.spacing = unit({}, \"mm\")", r_num(spacing)));
     }
     chain.push(format!("theme(\n    {}\n  )", theme_args.join(",\n    ")));
-    chain.push(format!(
-        "force_panelsizes(rows = unit({}, \"mm\"), cols = unit({}, \"mm\"))",
-        r_num(hmm),
-        if panel_widths.len() == 1 { r_num(panel_widths[0]) } else { r_vec_num(&panel_widths) }
-    ));
+    // The panel keeps the size Otto drew: flipped, the categories run down its height.
+    let cols = if panel_widths.len() == 1 { r_num(panel_widths[0]) } else { r_vec_num(&panel_widths) };
+    chain.push(if spec.horizontal && kind.can_be_horizontal() {
+        format!("force_panelsizes(rows = unit({}, \"mm\"), cols = unit({}, \"mm\"))", cols, r_num(hmm))
+    } else {
+        format!("force_panelsizes(rows = unit({}, \"mm\"), cols = unit({}, \"mm\"))", r_num(hmm), cols)
+    });
     let _ = writeln!(r, "p <- {}", chain.join(" +\n  "));
     if !brackets.is_empty() {
         // Otto draws these brackets itself; in R they can be added with e.g. ggsignif::geom_signif().

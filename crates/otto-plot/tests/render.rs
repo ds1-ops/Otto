@@ -987,3 +987,73 @@ fn the_point_index_agrees_with_scanning_every_point() {
         assert!(data.group_at(data.sets.len() + 1, otto_plot::distill::XValue::Cat(999)).is_none());
     }
 }
+
+/// A bar graph on its side plots the same numbers in the same order, with the axes
+/// swapped: the bars run along the width and the categories down the height.
+#[test]
+fn a_horizontal_bar_graph_swaps_its_axes() {
+    let table = sample();
+    let mut up = GraphSpec::new("G1", "up", &table.id, GraphKind::ColumnBar);
+    up.x = vec!["Condition".into()];
+    up.y = vec!["IL2".into()];
+    let mut side = up.clone();
+    side.horizontal = true;
+
+    let a = otto_plot::render(&up, &table).unwrap();
+    let b = otto_plot::render(&side, &table).unwrap();
+
+    // Same data behind both: only the drawing differs.
+    assert_eq!(a.data.points, b.data.points);
+    assert_eq!(a.data.x_levels, b.data.x_levels);
+
+    let bars = |r: &otto_plot::Rendered| -> Vec<(f64, f64, f64, f64)> {
+        fn walk(items: &[Item], out: &mut Vec<(f64, f64, f64, f64)>) {
+            for i in items {
+                match i {
+                    Item::Group { id, items } if id == "bars" => {
+                        for it in items {
+                            if let Item::Rect { x, y, w, h, .. } = it {
+                                out.push((*x, *y, *w, *h));
+                            }
+                        }
+                    }
+                    Item::Group { items, .. } => walk(items, out),
+                    _ => {}
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(&r.scene.items, &mut out);
+        out
+    };
+    let (up_bars, side_bars) = (bars(&a), bars(&b));
+    assert_eq!(up_bars.len(), side_bars.len());
+    assert!(up_bars.len() >= 2, "{up_bars:?}");
+
+    let fa = a.scene.plot;
+    let fb = b.scene.plot;
+    // Standing up, every bar sits on the foot of the axes and they differ in height.
+    assert!(up_bars.iter().all(|&(_, y, _, h)| (y + h - fa.bottom()).abs() < 0.01), "{up_bars:?}");
+    // On its side, every bar starts at the left-hand axis and they differ in length.
+    assert!(side_bars.iter().all(|&(x, _, _, _)| (x - fb.left).abs() < 0.01), "{side_bars:?}");
+    assert!(side_bars.windows(2).any(|w| (w[0].2 - w[1].2).abs() > 0.5), "bars differ in length");
+    // The categories run down the frame in the order they had across it.
+    let mut tops: Vec<f64> = side_bars.iter().map(|&(_, y, _, _)| y).collect();
+    let sorted = { let mut t = tops.clone(); t.sort_by(f64::total_cmp); t };
+    tops.dedup();
+    assert_eq!(tops.len(), side_bars.len(), "one row per bar");
+    assert_eq!(sorted, { let mut t: Vec<f64> = side_bars.iter().map(|&(_, y, _, _)| y).collect(); t.sort_by(f64::total_cmp); t });
+    // The figure is wider than tall once it is on its side, and the reverse standing up.
+    assert!(b.scene.width > a.scene.width && b.scene.height < a.scene.height);
+}
+
+/// Only graphs with a category axis can be turned on their side.
+#[test]
+fn graphs_without_a_category_axis_are_never_horizontal() {
+    for kind in [GraphKind::XyPoints, GraphKind::Pie, GraphKind::Heatmap, GraphKind::Volcano, GraphKind::Survival] {
+        assert!(!kind.can_be_horizontal(), "{kind:?}");
+    }
+    for kind in [GraphKind::ColumnBar, GraphKind::Box, GraphKind::Violin, GraphKind::GroupedInterleaved, GraphKind::StackedPercent] {
+        assert!(kind.can_be_horizontal(), "{kind:?}");
+    }
+}

@@ -1179,6 +1179,18 @@ fn appearance_section<'a>(app: &'a App, spec: &'a GraphSpec) -> El<'a> {
         col = col.push(field("In focus", focus_pick(app, spec)));
         col = col.push(highlight);
     }
+    if spec.kind.can_be_horizontal() {
+        let g3 = spec.id.clone();
+        col = col.push(
+            checkbox(spec.horizontal)
+                .label("Horizontal bars")
+                .size(15)
+                .text_size(12.5)
+                .on_toggle(move |horizontal| {
+                    Message::Cmd(Command::GraphSetOrientation(GraphOrientationArgs { graph: Some(g3.clone()), horizontal }))
+                }),
+        );
+    }
     if spec.kind.has_symbols() {
         col = col.push(field("Symbols", symbol_pick(spec)));
     }
