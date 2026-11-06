@@ -448,6 +448,25 @@ impl Engine {
                 t.add_column(col, a.at)?;
                 Ok(Outcome::msg(format!("Added {} column \"{}\" to \"{}\"", a.kind.label().to_lowercase(), a.name.trim(), t.name)))
             }
+            TableAddComputed(a) => {
+                let ti = self.editable_table_idx(&a.table)?;
+                let t = &mut self.project.tables[ti];
+                let f = otto_core::formula::Formula::parse(&a.formula, t)?;
+                let values = f.values(t)?;
+                let name = a.name.map(|n| n.trim().to_string()).filter(|n| !n.is_empty()).unwrap_or_else(|| otto_core::formula::suggested_name(&f));
+                let name = t.unique_column_name(&name);
+                let filled = values.iter().filter(|v| v.is_some()).count();
+                let blank = values.len() - filled;
+                let mut col = Column::numeric(&name, values);
+                col.formula = Some(f.text().to_string());
+                t.add_column(col, a.at)?;
+                let note = match blank {
+                    0 => String::new(),
+                    1 => " (1 row is blank: its inputs were missing, or the arithmetic had no answer there)".to_string(),
+                    n => format!(" ({n} rows are blank: their inputs were missing, or the arithmetic had no answer there)"),
+                };
+                Ok(Outcome::msg(format!("Added computed column \"{name}\" = {} to \"{}\"{note}", f.text(), t.name)))
+            }
             TableDeleteColumns(a) => {
                 let ti = self.editable_table_idx(&a.table)?;
                 let t = &mut self.project.tables[ti];

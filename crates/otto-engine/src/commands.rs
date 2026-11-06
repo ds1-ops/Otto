@@ -365,6 +365,23 @@ pub struct DeleteRowsArgs {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct AddComputedArgs {
+    #[serde(default)]
+    pub table: Option<String>,
+    /// Column name (default: the formula itself, when it is short enough to read).
+    #[serde(default)]
+    pub name: Option<String>,
+    /// A row-wise formula over the table's numeric columns, e.g. "log10(IL2 + 1)",
+    /// "(Treated - Control) / Control * 100", "IL2 / IFNg". Wrap a name with spaces in
+    /// square brackets: "[Tumor weight] / 1000".
+    pub formula: String,
+    /// Insert at this 0-based column position (default: append).
+    #[serde(default)]
+    pub at: Option<usize>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct AddColumnArgs {
     #[serde(default)]
     pub table: Option<String>,
@@ -1633,6 +1650,16 @@ commands! {
     TableRenameColumn = "table_rename_column" (RenameColumnArgs) [true, false];
     /// Change a column's type (numeric / categorical / text).
     TableSetColumnType = "table_set_column_type" (SetColumnTypeArgs) [true, false];
+    /// Add a column computed from the others, one value per row: "log10(IL2 + 1)",
+    /// "(Treated - Control) / Control * 100", "IL2 / IFNg", "[Tumor weight] / 1000".
+    /// Arithmetic is + - * / ^ with the usual precedence; the functions are log10, log2,
+    /// ln, log(x, base), exp, sqrt, abs, round, floor, ceil, min and max. A row whose
+    /// inputs are blank, or whose arithmetic has no answer (dividing by zero, the log of
+    /// a negative number), comes out blank rather than becoming a number that was never
+    /// measured. The column recomputes when a column its formula names is edited.
+    /// This is also the way to put data with zeros on a log axis: add log10(x + 1) and
+    /// plot that on a linear axis, rather than losing the zeros to the axis.
+    TableAddComputed = "table_add_computed" (AddComputedArgs) [true, false];
     /// Reorder the levels of a categorical column; this sets the order of bars on graphs.
     TableSetCategoryOrder = "table_set_category_order" (CategoryOrderArgs) [true, false];
     /// Rename a level of a categorical column (e.g. "(none)" → "No additive").

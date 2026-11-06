@@ -191,6 +191,53 @@ impl Engine {
         }
     }
 
+    /// Brings computed columns back in step with the data they are computed from.
+    ///
+    /// Only the ones that have to: a formula is recomputed when a column it names no
+    /// longer matches what it was computed against, which is why a computed column is
+    /// cheap to keep on a big table. A formula whose columns have been renamed or deleted
+    /// is left exactly as it was, values and all, rather than being emptied -- the numbers
+    /// in it were real, and the user can see the formula and decide.
+    fn recompute_formulas(&mut self) {
+        for ti in 0..self.project.tables.len() {
+            let computed: Vec<(usize, String)> = self.project.tables[ti]
+                .columns
+                .iter()
+                .enumerate()
+                .filter_map(|(i, c)| c.formula.clone().map(|f| (i, f)))
+                .collect();
+            if computed.is_empty() {
+                continue;
+            }
+            // One computed column may read another, so a pass can leave a later one a
+            // step behind; passing again settles it. A chain can be no longer than the
+            // number of computed columns, which also stops a cycle spinning.
+            for _ in 0..computed.len() {
+                let mut changed = false;
+                for (i, text) in &computed {
+                    let t = &self.project.tables[ti];
+                    let Ok(f) = otto_core::formula::Formula::parse(text, t) else { continue };
+                    // A formula that reads its own column would never settle.
+                    if f.columns().contains(&t.columns[*i].name) {
+                        continue;
+                    }
+                    let Ok(values) = f.values(t) else { continue };
+                    if t.columns[*i].holds_numbers(&values) {
+                        continue;
+                    }
+                    let name = t.columns[*i].name.clone();
+                    let mut col = otto_core::Column::numeric(name, values);
+                    col.formula = Some(text.clone());
+                    self.project.tables[ti].columns[*i] = col;
+                    changed = true;
+                }
+                if !changed {
+                    break;
+                }
+            }
+        }
+    }
+
     /// An engine over a project that is only going to be read -- drawing it on a worker
     /// thread, say. It has no history and no file behind it; applying a command to it
     /// would work, but the result goes nowhere.
@@ -225,6 +272,9 @@ impl Engine {
             Vec::new()
         };
         let mut result = self.execute(cmd);
+        if result.is_ok() && snapshot.is_some() {
+            self.recompute_formulas();
+        }
         if result.is_ok() && restates {
             self.stale = self.out_of_date();
         }

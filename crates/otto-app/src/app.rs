@@ -43,6 +43,8 @@ pub enum Draft {
     AnalysisName(String),
     VolcanoFc(String),
     VolcanoP(String),
+    /// The formula for a new computed column on a table.
+    NewFormula(String),
     /// A numeric row filter's bounds: (graph, column).
     FilterMin(String, String),
     FilterMax(String, String),
@@ -753,6 +755,23 @@ impl App {
         let project = &self.engine.project;
         let cmd = match &key {
             Draft::TableName(t) => Command::TableRename(RenameTableArgs { table: Some(t.clone()), name: value }),
+            Draft::NewFormula(t) => {
+                if value.is_empty() {
+                    return;
+                }
+                // The box empties only once the formula is accepted, so a mistake can be
+                // corrected where it was typed instead of being retyped.
+                let cmd = Command::TableAddComputed(AddComputedArgs {
+                    table: Some(t.clone()),
+                    name: None,
+                    formula: value.clone(),
+                    at: None,
+                });
+                if !self.run_from_ui(cmd) {
+                    self.drafts.insert(key, value);
+                }
+                return;
+            }
             Draft::ColumnName(t, c) => {
                 let Some(col) = project.table_by_id(t).and_then(|t| t.columns.get(*c)) else { return };
                 if col.name == value {

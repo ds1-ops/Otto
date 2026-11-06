@@ -222,3 +222,60 @@ fn new_kinds_create_render_and_export() {
         e.call("graph_get_plot_data", json!({ "layout": "wide" })).unwrap_or_else(|err| panic!("{kind} data: {err}"));
     }
 }
+
+/// A computed column is ordinary data to everything that reads the table, and follows the
+/// columns it is computed from when they are edited.
+#[test]
+fn a_computed_column_follows_its_inputs() {
+    let mut e = Engine::new();
+    e.call("table_import_text", serde_json::json!({ "text": "Ctrl,Treated\n10,20\n5,15\n0,7\n", "name": "T" })).unwrap();
+
+    let out = e.call("table_add_computed", serde_json::json!({ "formula": "(Treated - Ctrl) / Ctrl * 100", "name": "Change %" })).unwrap();
+    assert!(out.message.contains("Change %"), "{}", out.message);
+    assert!(out.message.contains("1 row is blank"), "dividing by the zero in row 3: {}", out.message);
+
+    let col = |e: &Engine| e.project.tables[0].column("Change %").unwrap().numbers_for_test();
+    assert_eq!(col(&e), vec![Some(100.0), Some(200.0), None]);
+
+    // Editing an input brings it along.
+    e.call("table_set_cells", serde_json::json!({ "row": 0, "column": "Treated", "values": [[30.0]] })).unwrap();
+    assert_eq!(col(&e), vec![Some(200.0), Some(200.0), None]);
+
+    // Undo takes both back.
+    e.call("undo", serde_json::json!({})).unwrap();
+    assert_eq!(col(&e), vec![Some(100.0), Some(200.0), None]);
+
+    // Editing a column it does not read leaves it alone.
+    e.call("table_add_column", serde_json::json!({ "name": "Other", "kind": "numeric" })).unwrap();
+    e.call("table_set_cells", serde_json::json!({ "row": 0, "column": "Other", "values": [[1.0]] })).unwrap();
+    assert_eq!(col(&e), vec![Some(100.0), Some(200.0), None]);
+
+    // It can be plotted like any other column.
+    e.call("graph_create", serde_json::json!({ "kind": "column_bar", "x": [], "y": ["Change %"] })).unwrap();
+    assert_eq!(e.render_graph("G1").unwrap().data.points.len(), 2, "the blank row is not a point");
+}
+
+/// One computed column reading another settles in the same pass, whichever order they sit in.
+#[test]
+fn computed_columns_can_build_on_each_other() {
+    let mut e = Engine::new();
+    e.call("table_import_text", serde_json::json!({ "text": "A\n1\n2\n3\n", "name": "T" })).unwrap();
+    e.call("table_add_computed", serde_json::json!({ "formula": "A * 10", "name": "Ten" })).unwrap();
+    e.call("table_add_computed", serde_json::json!({ "formula": "Ten + 1", "name": "Plus" })).unwrap();
+
+    e.call("table_set_cells", serde_json::json!({ "row": 0, "column": "A", "values": [[5.0]] })).unwrap();
+    let col = |e: &Engine, n: &str| e.project.tables[0].column(n).unwrap().numbers_for_test();
+    assert_eq!(col(&e, "Ten"), vec![Some(50.0), Some(20.0), Some(30.0)]);
+    assert_eq!(col(&e, "Plus"), vec![Some(51.0), Some(21.0), Some(31.0)], "the chain settles in one command");
+}
+
+/// A formula that names a column that is not there is refused when it is written, not
+/// turned into a column of blanks.
+#[test]
+fn a_formula_naming_an_unknown_column_is_refused() {
+    let mut e = Engine::new();
+    e.call("table_import_text", serde_json::json!({ "text": "A\n1\n", "name": "T" })).unwrap();
+    let err = e.call("table_add_computed", serde_json::json!({ "formula": "A + Missing" })).unwrap_err().to_string();
+    assert!(err.contains("no column called 'Missing'"), "{err}");
+    assert_eq!(e.project.tables[0].ncols(), 1, "nothing was added");
+}

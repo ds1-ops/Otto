@@ -90,6 +90,10 @@ pub fn table_panel<'a>(app: &'a App, t: &'a DataTable) -> El<'a> {
                 row![caption("Type").width(Length::Fixed(50.0)), kind].spacing(6).align_y(Alignment::Center),
             ]
             .spacing(8);
+            if let Some(f) = &col.formula {
+                col_box = col_box.push(caption(format!("Computed: {f}")));
+                col_box = col_box.push(caption("Recomputed whenever a column it reads is edited."));
+            }
             match col.column_type() {
                 ColumnType::Percentage => col_box = col_box.push(caption("Written with a %; the numbers themselves are unchanged.")),
                 ColumnType::Date => col_box = col_box.push(caption("Whole days since 1970-01-01, written YYYY-MM-DD.")),
@@ -187,6 +191,15 @@ fn finish_table_panel<'a>(app: &'a App, t: &'a DataTable, mut content: Column<'a
         .map(|c| c.name.clone())
         .collect();
     content = content.push(column![heading("Graph this table"), tile_grid].spacing(8));
+    content = content.push(
+        column![
+            heading("Computed column"),
+            draft_input(app, Draft::NewFormula(tid.clone()), String::new(), "e.g. log10(IL2 + 1)", 13.0),
+            caption("A value per row, from the other columns. Press Enter to add it."),
+            caption(format!("+ - * / ^ and {}", otto_core::formula::FUNCTIONS.join(", "))),
+        ]
+        .spacing(6),
+    );
     content = content.push(
         column![
             heading("Analyze"),

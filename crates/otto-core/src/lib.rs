@@ -1,6 +1,7 @@
 //! Otto core data model: multivariable tables, graph and analysis specs, import and project files.
 
 pub mod analysis;
+pub mod formula;
 pub mod import;
 pub mod project;
 pub mod spec;

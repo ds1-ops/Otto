@@ -193,6 +193,11 @@ impl PartialEq for ColumnData {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Column {
     pub name: String,
+    /// The formula this column is computed from, if it is. The values are stored like any
+    /// other column's -- everything that reads a table treats it as ordinary data -- and
+    /// are recomputed when a column the formula names is edited.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub formula: Option<String>,
     #[serde(flatten)]
     pub data: ColumnData,
 }
@@ -347,20 +352,20 @@ impl Column {
             ColumnKind::Categorical => ColumnData::Categorical { levels: Vec::new(), codes: vec![None; len].into() },
             ColumnKind::Text => ColumnData::Text { values: vec![None; len].into() },
         };
-        Column { name: name.into(), data }
+        Column { formula: None, name: name.into(), data }
     }
 
     pub fn numeric(name: impl Into<String>, values: Vec<Option<f64>>) -> Self {
-        Column { name: name.into(), data: ColumnData::Numeric { values: values.into(), format: NumberFormat::Plain } }
+        Column { formula: None, name: name.into(), data: ColumnData::Numeric { values: values.into(), format: NumberFormat::Plain } }
     }
 
     /// A numeric column whose cells are written as percentages, dates or times.
     pub fn numeric_formatted(name: impl Into<String>, values: Vec<Option<f64>>, format: NumberFormat) -> Self {
-        Column { name: name.into(), data: ColumnData::Numeric { values: values.into(), format } }
+        Column { formula: None, name: name.into(), data: ColumnData::Numeric { values: values.into(), format } }
     }
 
     pub fn text(name: impl Into<String>, values: Vec<Option<String>>) -> Self {
-        Column { name: name.into(), data: ColumnData::Text { values: values.into() } }
+        Column { formula: None, name: name.into(), data: ColumnData::Text { values: values.into() } }
     }
 
     /// Builds a categorical column; levels are taken in order of first appearance.
@@ -384,7 +389,7 @@ impl Column {
                 })
             })
             .collect();
-        Column { name: name.into(), data: ColumnData::Categorical { levels, codes: codes.into() } }
+        Column { formula: None, name: name.into(), data: ColumnData::Categorical { levels, codes: codes.into() } }
     }
 
     pub fn kind(&self) -> ColumnKind {
@@ -475,6 +480,21 @@ impl Column {
                 n
             }
             ColumnData::Numeric { .. } => Vec::new(),
+        }
+    }
+
+    /// Every cell of a numeric column, for tests that check a computed column's values.
+    pub fn numbers_for_test(&self) -> Vec<Option<f64>> {
+        (0..self.len()).map(|r| self.number(r)).collect()
+    }
+
+    /// Whether a numeric column already holds exactly these values. Asked of every
+    /// computed column after every edit, so it compares in place rather than building a
+    /// copy to compare against.
+    pub fn holds_numbers(&self, values: &[Option<f64>]) -> bool {
+        match &self.data {
+            ColumnData::Numeric { values: have, .. } => have.as_slice() == values,
+            _ => false,
         }
     }
 
