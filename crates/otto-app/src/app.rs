@@ -17,6 +17,7 @@ use otto_mcp::McpRequest;
 pub const CELL_EDITOR: &str = "cell-editor";
 pub const HEADER_EDITOR: &str = "header-editor";
 pub const GRID_SCROLL: &str = "grid-scroll";
+pub const GRID_COLUMNS: &str = "grid-columns";
 pub const ROW_HEIGHT: f32 = 26.0;
 
 /// An MCP request travelling through the message queue (taken exactly once).
@@ -111,6 +112,7 @@ pub enum Message {
     CellInput(String),
     CellSubmit,
     GridScrolled(scrollable::Viewport),
+    GridScrolledX(scrollable::Viewport),
     PlottedScrolled(scrollable::Viewport),
     GridPaste(Option<String>),
 
@@ -129,6 +131,7 @@ pub enum Message {
     CloseRequested(window::Id),
     /// The main window opened: fit it to the screen above the taskbar, then show it.
     WindowOpened(window::Id),
+    WindowSize(iced::Size),
     /// Checks for statistics finished in the background.
     StatsTick,
     /// The window was resized: its new width in logical pixels.
@@ -167,6 +170,10 @@ pub struct Grid {
     pub editing: Option<String>,
     pub scroll_y: f32,
     pub view_h: f32,
+    /// How far the columns are scrolled, and how much of them fits. `None` until a scroll
+    /// reports a width, which means every column is built.
+    pub scroll_x: f32,
+    pub view_w: Option<f32>,
     /// Highlighted columns, in the order they were picked ("Graph this table" plots them).
     pub highlight: Vec<usize>,
     /// Column a Shift-click extends from.
@@ -262,6 +269,8 @@ pub struct App {
     /// reported one. `None` means the height is not known yet and every row is drawn.
     pub plotted_scroll: f32,
     pub plotted_view_h: Option<f32>,
+    /// Height of the window, which bounds how much of a table can be on screen.
+    pub window_height: f32,
     pub modifiers: keyboard::Modifiers,
     /// Id of the open dropdown picker, if any.
     pub open_dropdown: Option<String>,
@@ -311,7 +320,7 @@ impl App {
             engine: Engine::new(),
             status: ("Ready".into(), false),
             mcp: McpStatus::default(),
-            grid: Grid { view_h: 800.0, ..Default::default() },
+            grid: Grid { view_h: 800.0, scroll_x: 0.0, view_w: None, ..Default::default() },
             drafts: HashMap::new(),
             collapsed: [false; 3],
             plotted: None,
@@ -332,6 +341,7 @@ impl App {
             last_view: View::Welcome,
             after_save: None,
             window_width: f32::INFINITY,
+            window_height: 800.0,
             nav_open: None,
             panel_open: None,
         };
@@ -372,7 +382,7 @@ impl App {
             }),
             window::close_requests().map(Message::CloseRequested),
             window::open_events().map(Message::WindowOpened),
-            window::resize_events().map(|(_, size)| Message::Resized(size.width)),
+            window::resize_events().map(|(_, size)| Message::WindowSize(size)),
         ];
         // The MCP endpoint only exists while switched on: removing the subscription stops
         // the server and deletes the discovery file, so Claude can't reach the app.
@@ -1153,6 +1163,11 @@ impl App {
                 self.grid.view_h = v.bounds().height;
                 Task::none()
             }
+            Message::GridScrolledX(v) => {
+                self.grid.scroll_x = v.absolute_offset().x;
+                self.grid.view_w = Some(v.bounds().width);
+                Task::none()
+            }
             Message::PlottedScrolled(v) => {
                 self.plotted_scroll = v.absolute_offset().y;
                 self.plotted_view_h = Some(v.bounds().height);
@@ -1219,6 +1234,10 @@ impl App {
             }
             Message::Key(event) => self.on_key(event),
             Message::Resized(width) => {
+                // An upper bound on how much of the grid can be on screen, so the rows it
+                // builds cover the window from the first frame. The scrollable corrects it
+                // to the real viewport as soon as anything is scrolled.
+                self.grid.view_h = self.window_height;
                 // Crossing a threshold hands the decision back to the width, so widening the
                 // window brings the panels back whatever was toggled while it was narrow.
                 if panels_fit(self.window_width) != panels_fit(width) {
@@ -1227,6 +1246,10 @@ impl App {
                 }
                 self.window_width = width;
                 Task::none()
+            }
+            Message::WindowSize(size) => {
+                self.window_height = size.height;
+                return self.update(Message::Resized(size.width));
             }
             Message::TogglePanel(side) => {
                 let (nav, panel) = panels_fit(self.window_width);
@@ -1239,7 +1262,7 @@ impl App {
             Message::WindowOpened(id) => window::run(id, crate::placement::fit_to_work_area)
                 .then(move |_| window::set_mode(id, window::Mode::Windowed))
                 // The first width, so the edge panels are right before anything is dragged.
-                .chain(window::size(id).map(|s: iced::Size| Message::Resized(s.width))),
+                .chain(window::size(id).map(Message::WindowSize)),
             // The window is kept open (`exit_on_close_request(false)`) until unsaved
             // changes have been dealt with, the same question New and Open ask.
             Message::CloseRequested(id) => self.guard_unsaved(Pending::Close(id)),
