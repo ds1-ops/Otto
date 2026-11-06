@@ -1,6 +1,7 @@
 //! Importing multivariable tables from CSV/TSV text and Excel workbooks,
 //! with delimiter sniffing and column type inference.
 
+use std::collections::HashSet;
 use std::path::Path;
 
 use calamine::{open_workbook_auto, Data, Reader};
@@ -547,7 +548,7 @@ pub fn preview(grid: &[Vec<RawCell>], options: &ImportOptions, decimal_comma: bo
             Some(ty) => ty,
             None => {
                 let cells: Vec<&RawCell> = rows.iter().map(|r| r.get(c).unwrap_or(&RawCell::Empty)).collect();
-                infer_column(String::new(), &cells, decimal_comma).column_type()
+                infer_kind(&cells, decimal_comma)
             }
         })
         .collect();
@@ -577,33 +578,61 @@ pub fn infer_from_text(name: String, cells: &[Option<String>]) -> Column {
     infer_column(name, &refs, true)
 }
 
-fn infer_column(name: String, cells: &[&RawCell], decimal_comma: bool) -> Column {
-    let filled: Vec<&RawCell> = cells.iter().copied().filter(|c| !c.is_blank()).collect();
-    let as_number = |c: &RawCell| match c {
+/// Which type a column of raw cells will come in as. Split out of [`infer_column`] so the
+/// import dialog can ask the question without the answer: it re-asks for every column on
+/// every click, and building the column to read its type off allocated a value per row
+/// each time.
+pub fn infer_kind(cells: &[&RawCell], decimal_comma: bool) -> crate::table::ColumnType {
+    let mut filled = 0usize;
+    let mut numeric = true;
+    for c in cells.iter().filter(|c| !c.is_blank()) {
+        filled += 1;
+        numeric = numeric && (as_number(c, decimal_comma).is_some() || matches!(c, RawCell::Str(s) if is_missing_token(s)));
+    }
+    if numeric {
+        return crate::table::ColumnType::Numeric;
+    }
+    // Repeated values with few enough distinct ones are categories; everything else is
+    // free text. Counted with a set, since a column of IDs is all distinct.
+    let mut distinct: HashSet<String> = HashSet::new();
+    for c in cells.iter().filter(|c| !c.is_blank()) {
+        distinct.insert(c.as_text());
+        if distinct.len() > 100 {
+            return crate::table::ColumnType::Text;
+        }
+    }
+    if distinct.len() < filled {
+        crate::table::ColumnType::Categorical
+    } else {
+        crate::table::ColumnType::Text
+    }
+}
+
+fn as_number(c: &RawCell, decimal_comma: bool) -> Option<f64> {
+    match c {
         RawCell::Num(v) => Some(*v),
         RawCell::Str(s) => parse_number(s, decimal_comma),
         RawCell::Empty => None,
-    };
-    let numeric = filled.iter().all(|c| as_number(c).is_some() || matches!(c, RawCell::Str(s) if is_missing_token(s)));
-    if numeric {
-        let values = cells.iter().map(|c| as_number(c)).collect();
-        return Column::numeric(name, values);
     }
-    let texts: Vec<Option<String>> = cells.iter().map(|c| (!c.is_blank()).then(|| c.as_text())).collect();
-    let mut distinct: Vec<&String> = texts.iter().flatten().collect();
-    distinct.sort();
-    distinct.dedup();
-    let repeats = distinct.len() < filled.len();
-    if repeats && distinct.len() <= 100 {
-        let has_blanks = texts.iter().any(|t| t.is_none());
-        let texts: Vec<Option<String>> = if has_blanks {
-            texts.into_iter().map(|t| Some(t.unwrap_or_else(|| BLANK_LEVEL.to_string()))).collect()
-        } else {
-            texts
-        };
-        Column::categorical(name, &texts)
-    } else {
-        Column::text(name, texts)
+}
+
+fn infer_column(name: String, cells: &[&RawCell], decimal_comma: bool) -> Column {
+    match infer_kind(cells, decimal_comma) {
+        crate::table::ColumnType::Numeric => Column::numeric(name, cells.iter().map(|c| as_number(c, decimal_comma)).collect()),
+        kind => {
+            let texts: Vec<Option<String>> = cells.iter().map(|c| (!c.is_blank()).then(|| c.as_text())).collect();
+            if kind == crate::table::ColumnType::Categorical {
+                let has_blanks = texts.iter().any(|t| t.is_none());
+                let texts: Vec<Option<String>> = if has_blanks {
+                    texts.into_iter().map(|t| Some(t.unwrap_or_else(|| BLANK_LEVEL.to_string()))).collect()
+                } else {
+                    texts
+                };
+                Column::categorical(name, &texts)
+            } else {
+                Column::text(name, texts)
+            }
+        }
     }
 }
 
@@ -611,6 +640,39 @@ fn infer_column(name: String, cells: &[&RawCell], decimal_comma: bool) -> Column
 mod tests {
     use super::*;
     use crate::table::{ColumnKind, ColumnType};
+
+    /// `infer_kind` is the decision `infer_column` used to reach by building the column
+    /// and reading its type back, so the two must never disagree.
+    #[test]
+    fn infer_kind_is_the_type_infer_column_builds() {
+        let n = |v: f64| RawCell::Num(v);
+        let t = |s: &str| RawCell::Str(s.to_string());
+        let cases: Vec<Vec<RawCell>> = vec![
+            vec![],
+            vec![RawCell::Empty, RawCell::Empty],
+            vec![n(1.0), n(2.0), RawCell::Empty],
+            vec![t("1"), t("2,5"), t("NA")],
+            vec![t("a"), t("b"), t("a"), t("b")],
+            vec![t("a"), RawCell::Empty, t("a")],
+            // Every value distinct: free text, not a category.
+            (0..40).map(|i| t(&format!("S{i}"))).collect(),
+            // Over a hundred levels, each repeated: still text.
+            (0..260).map(|i| t(&format!("L{}", i % 130))).collect(),
+            // Just under the limit, repeated: a category.
+            (0..260).map(|i| t(&format!("L{}", i % 90))).collect(),
+            vec![n(1.0), t("not a number")],
+        ];
+        for cells in cases {
+            let refs: Vec<&RawCell> = cells.iter().collect();
+            for decimal_comma in [false, true] {
+                assert_eq!(
+                    infer_kind(&refs, decimal_comma),
+                    infer_column(String::new(), &refs, decimal_comma).column_type(),
+                    "{cells:?} with decimal_comma={decimal_comma}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn sniffs_delimiters() {

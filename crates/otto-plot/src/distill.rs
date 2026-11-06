@@ -209,16 +209,22 @@ struct Factor<'a> {
     maps: Vec<HashMap<String, usize>>,
     levels: Vec<Vec<usize>>,
     labels: Vec<Vec<String>>,
+    /// Which level each row falls in, worked out once while the levels are collected.
+    /// Asking per row cost a `String` per factor column, a hash lookup, a `Vec` and a
+    /// binary search -- and the graph asks once per row per Y column.
+    by_row: HashMap<usize, usize>,
 }
 
 impl<'a> Factor<'a> {
     fn new(cols: Vec<&'a Column>, rows: &[usize]) -> Self {
         let labels: Vec<Vec<String>> = cols.iter().map(|c| c.levels()).collect();
         let maps = labels.iter().map(|ls| ls.iter().enumerate().map(|(i, l)| (l.clone(), i)).collect()).collect();
-        let mut f = Factor { cols, maps, levels: Vec::new(), labels };
-        let mut levels: Vec<Vec<usize>> = rows.iter().filter_map(|&r| f.key(r)).collect();
+        let mut f = Factor { cols, maps, levels: Vec::new(), labels, by_row: HashMap::new() };
+        let keyed: Vec<(usize, Vec<usize>)> = rows.iter().filter_map(|&r| Some((r, f.key(r)?))).collect();
+        let mut levels: Vec<Vec<usize>> = keyed.iter().map(|(_, k)| k.clone()).collect();
         levels.sort();
         levels.dedup();
+        f.by_row = keyed.iter().filter_map(|(r, k)| Some((*r, levels.binary_search(k).ok()?))).collect();
         f.levels = levels;
         f
     }
@@ -227,8 +233,13 @@ impl<'a> Factor<'a> {
         self.cols.iter().zip(&self.maps).map(|(c, m)| level_label(c, row).and_then(|l| m.get(&l).copied())).collect()
     }
 
+    /// A row the factor was not built over -- one a filter dropped -- still answers, by
+    /// the same search as before.
     fn index(&self, row: usize) -> Option<usize> {
-        self.levels.binary_search(&self.key(row)?).ok()
+        match self.by_row.get(&row) {
+            Some(&i) => Some(i),
+            None => self.levels.binary_search(&self.key(row)?).ok(),
+        }
     }
 
     fn len(&self) -> usize {

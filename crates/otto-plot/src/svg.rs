@@ -32,7 +32,9 @@ fn stroke_attrs(s: &Stroke) -> String {
 }
 
 pub fn to_svg(scene: &Scene, opts: SvgOptions) -> String {
-    let mut out = String::new();
+    // A graph of a few thousand points is a few hundred kilobytes of markup, and growing
+    // the string to it a byte at a time copies it over and over.
+    let mut out = String::with_capacity(256 * count_items(&scene.items) + 512);
     let _ = writeln!(out, r#"<?xml version="1.0" encoding="UTF-8"?>"#);
     let _ = writeln!(
         out,
@@ -53,6 +55,23 @@ pub fn to_svg(scene: &Scene, opts: SvgOptions) -> String {
     write_items(&mut out, &scene.items, &font, 0);
     out.push_str("</svg>\n");
     out
+}
+
+/// How many items the scene draws, nested groups included: the size of the markup follows
+/// it closely enough to reserve the buffer up front.
+fn count_items(items: &[Item]) -> usize {
+    items.iter().map(|i| if let Item::Group { items, .. } = i { count_items(items) } else { 1 }).sum()
+}
+
+/// Writes `x,y` pairs straight into the buffer. Collecting them into strings and joining
+/// built two more copies of every point list.
+fn write_points(out: &mut String, points: &[(f64, f64)]) {
+    for (i, (x, y)) in points.iter().enumerate() {
+        if i > 0 {
+            out.push(' ');
+        }
+        let _ = write!(out, "{},{}", n(*x), n(*y));
+    }
 }
 
 fn write_items(out: &mut String, items: &[Item], font: &str, depth: usize) {
@@ -79,19 +98,16 @@ fn write_items(out: &mut String, items: &[Item], font: &str, depth: usize) {
                 );
             }
             Item::Polyline { points, stroke } => {
-                let pts: Vec<String> = points.iter().map(|(x, y)| format!("{},{}", n(*x), n(*y))).collect();
-                let _ = writeln!(
-                    out,
-                    r#"{indent}<polyline points="{}" fill="none"{} stroke-linecap="butt" stroke-linejoin="miter"/>"#,
-                    pts.join(" "),
-                    stroke_attrs(stroke)
-                );
+                let _ = write!(out, r#"{indent}<polyline points=""#);
+                write_points(out, points);
+                let _ = writeln!(out, r#"" fill="none"{} stroke-linecap="butt" stroke-linejoin="miter"/>"#, stroke_attrs(stroke));
             }
             Item::Polygon { points, fill, stroke } => {
-                let pts: Vec<String> = points.iter().map(|(x, y)| format!("{},{}", n(*x), n(*y))).collect();
                 let fill = fill.map_or("none".to_string(), |c| c.hex());
                 let stroke = stroke.as_ref().map_or(String::new(), |s| stroke_attrs(s) + r#" stroke-linejoin="miter""#);
-                let _ = writeln!(out, r#"{indent}<polygon points="{}" fill="{fill}"{stroke}/>"#, pts.join(" "));
+                let _ = write!(out, r#"{indent}<polygon points=""#);
+                write_points(out, points);
+                let _ = writeln!(out, r#"" fill="{fill}"{stroke}/>"#);
             }
             Item::Rect { x, y, w, h, fill, stroke } => {
                 let fill = fill.map_or("none".to_string(), |c| c.hex());

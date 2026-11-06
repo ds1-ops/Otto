@@ -580,20 +580,38 @@ impl Column {
         }
     }
 
+    /// Rows added at the end -- which is what growing a table to fit an edit and the
+    /// "add rows" button both do -- just extend the cells; only an insert in the middle
+    /// has to shift anything.
     pub fn insert_rows(&mut self, at: usize, count: usize) {
+        fn grow<T: Clone>(v: &mut Vec<Option<T>>, at: usize, count: usize) {
+            if at >= v.len() {
+                v.resize(v.len() + count, None);
+            } else {
+                v.splice(at..at, std::iter::repeat_n(None, count)).for_each(drop);
+            }
+        }
         match &mut self.data {
-            ColumnData::Numeric { values, .. } => cells(values).splice(at..at, std::iter::repeat_n(None, count)).for_each(drop),
-            ColumnData::Categorical { codes, .. } => cells(codes).splice(at..at, std::iter::repeat_n(None, count)).for_each(drop),
-            ColumnData::Text { values } => cells(values).splice(at..at, std::iter::repeat_n(None, count)).for_each(drop),
+            ColumnData::Numeric { values, .. } => grow(cells(values), at, count),
+            ColumnData::Categorical { codes, .. } => grow(cells(codes), at, count),
+            ColumnData::Text { values } => grow(cells(values), at, count),
         }
     }
 
     /// Removes the given rows (indices must be sorted ascending and unique).
     pub fn delete_rows(&mut self, rows: &[usize]) {
+        // The rows come sorted, so walking them alongside the cells answers "is this one
+        // of them?" by looking at one index, rather than searching the whole list per cell.
         fn retain<T>(v: &mut Vec<T>, rows: &[usize]) {
             let mut i = 0;
+            let mut next = 0;
             v.retain(|_| {
-                let keep = rows.binary_search(&i).is_err();
+                let keep = if rows.get(next) == Some(&i) {
+                    next += 1;
+                    false
+                } else {
+                    true
+                };
                 i += 1;
                 keep
             });

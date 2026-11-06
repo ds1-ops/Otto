@@ -1964,7 +1964,10 @@ impl Engine {
             .iter()
             .map(|g| {
                 let mut v = serde_json::to_value(g).unwrap_or_default();
-                if let Err(e) = self.render_graph(&g.id) {
+                // Whether the graph can be drawn at all is a question about its mapping,
+                // which distilling answers; drawing it, with its statistics and its SVG,
+                // was a whole render per graph for a field that only reports the mapping.
+                if let Err(e) = self.plot_data(&g.id) {
                     v["problem"] = json!(e.to_string());
                 }
                 v
