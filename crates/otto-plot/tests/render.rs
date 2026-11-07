@@ -1084,3 +1084,46 @@ fn a_log_axis_counts_what_it_cannot_show() {
     assert!(lo <= 10.0 && hi >= 500.0, "axis {lo}..{hi} should cover the positive values");
     assert!(lo > 0.0, "a log axis cannot start at zero");
 }
+
+/// A square marker is a square whichever way the graph runs. The outline is held as
+/// offsets from the centre in points, so turning a bar graph on its side -- which
+/// reflects the data layers into the frame's other diagonal -- moves a symbol without
+/// stretching it, even on a format whose axes are not the same length.
+#[test]
+fn symbols_keep_their_shape_when_a_graph_is_turned_on_its_side() {
+    let mut s = spec(GraphKind::ColumnBar, Some("Condition"), &["IL2"], None, Format::Wide);
+    s.summary.replicates = otto_core::Replicates::Individual;
+    s.symbols = vec![otto_core::Symbol::Square];
+    let outlines = |spec: &GraphSpec| -> Vec<Vec<(f64, f64)>> {
+        let r = otto_plot::render(spec, &sample()).unwrap();
+        let mut out = Vec::new();
+        r.scene.walk(|item| {
+            if let Item::Marker { points, .. } = item {
+                out.push(points.clone());
+            }
+        });
+        out
+    };
+    let upright = outlines(&s);
+    assert!(!upright.is_empty(), "the replicates should be drawn as square markers");
+    s.horizontal = true;
+    let sideways = outlines(&s);
+    assert_eq!(upright, sideways, "a marker's outline is the same in both directions");
+    let (w, h) = (upright[0][1].0 - upright[0][0].0, upright[0][3].1 - upright[0][0].1);
+    assert!((w - h).abs() < 1e-9, "a square marker is {w} x {h} pt");
+}
+
+/// Symbols off: the markers go and everything else -- the bars, the error bars, the
+/// lines -- stays, which is what a data set too dense to show its points wants.
+#[test]
+fn no_symbols_leaves_the_rest_of_the_graph_alone() {
+    let mut s = spec(GraphKind::ColumnBar, Some("Condition"), &["IL2"], None, Format::Square);
+    s.summary.replicates = otto_core::Replicates::Individual;
+    let with = otto_plot::render(&s, &sample()).unwrap();
+    assert!(!layer(&with.scene, "points").is_empty());
+    s.symbols = vec![otto_core::Symbol::None];
+    let without = otto_plot::render(&s, &sample()).unwrap();
+    assert!(layer(&without.scene, "points").is_empty(), "no markers are drawn");
+    assert_eq!(layer(&without.scene, "bars").len(), layer(&with.scene, "bars").len(), "the bars are untouched");
+    assert!(!without.r_code(&s).contains("geom_point"), "nor does the R code draw points");
+}

@@ -1,6 +1,6 @@
 //! Right sidebar for tables (column inspector) and results.
 
-use iced::widget::{button, column, container, pick_list, row, scrollable, space, text, text_input, Column};
+use iced::widget::{button, column, container, pick_list, row, scrollable, space, text, Column};
 use iced::{Alignment, Fill, Length};
 
 use otto_core::{AnalysisKind, ColumnKind, ColumnType, DataTable, GraphKind};
@@ -9,19 +9,7 @@ use otto_engine::*;
 use crate::app::{App, Draft, Message};
 use crate::icons::{icon, Icon};
 use crate::style;
-use crate::view::{caption, heading, tip, El};
-
-fn draft_input<'a>(app: &'a App, key: Draft, current: String, placeholder: &'a str, size: f32) -> El<'a> {
-    let value = app.drafts.get(&key).cloned().unwrap_or(current);
-    let k2 = key.clone();
-    text_input(placeholder, &value)
-        .on_input(move |s| Message::Draft(key.clone(), s))
-        .on_submit(Message::Commit(k2))
-        .size(size)
-        .padding([5, 7])
-        .width(Fill)
-        .into()
-}
+use crate::view::{caption, draft_input, heading, tip, El};
 
 fn small(label: &'static str, msg: Message) -> El<'static> {
     button(text(label).size(12)).padding([5, 10]).style(style::secondary).on_press(msg).into()
@@ -151,7 +139,7 @@ pub fn table_panel<'a>(app: &'a App, t: &'a DataTable) -> El<'a> {
     };
     content = content.push(column![heading("Column"), inspector].spacing(8));
 
-    // Columns and rows are added with the + buttons in the table itself.
+    // Columns (empty or computed) and rows are added with the + buttons in the table itself.
 
     finish_table_panel(app, t, content)
 }
@@ -191,15 +179,6 @@ fn finish_table_panel<'a>(app: &'a App, t: &'a DataTable, mut content: Column<'a
         .map(|c| c.name.clone())
         .collect();
     content = content.push(column![heading("Graph this table"), tile_grid].spacing(8));
-    content = content.push(
-        column![
-            heading("Computed column"),
-            draft_input(app, Draft::NewFormula(tid.clone()), String::new(), "e.g. log10(IL2 + 1)", 13.0),
-            caption("A value per row, from the other columns. Press Enter to add it."),
-            caption(format!("+ - * / ^ and {}", otto_core::formula::FUNCTIONS.join(", "))),
-        ]
-        .spacing(6),
-    );
     content = content.push(
         column![
             heading("Analyze"),

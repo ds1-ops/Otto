@@ -767,7 +767,10 @@ impl App {
                     formula: value.clone(),
                     at: None,
                 });
-                if !self.run_from_ui(cmd) {
+                if self.run_from_ui(cmd) {
+                    // Accepted: the menu it was typed in has nothing left to ask.
+                    self.open_dropdown = None;
+                } else {
                     self.drafts.insert(key, value);
                 }
                 return;
@@ -875,6 +878,11 @@ impl App {
         match message {
             Message::Cmd(cmd) => {
                 self.commit_drafts();
+                // The add-column menu is a one-shot: whichever choice was clicked has
+                // now been acted on, so the menu goes away with it.
+                if matches!(self.open_dropdown.as_deref(), Some(crate::grid::ADD_COLUMN_MENU | crate::grid::ADD_COLUMN_FORMULA)) {
+                    self.open_dropdown = None;
+                }
                 self.run_from_ui(cmd);
                 Task::none()
             }

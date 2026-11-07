@@ -154,40 +154,45 @@ pub fn volcano_color(palette: Palette, i: usize) -> Color {
     Color::from_hex(hex)
 }
 
-/// A symbol of diameter `d` centred on (cx, cy).
-pub fn marker(symbol: Symbol, cx: f64, cy: f64, d: f64, fill: Color) -> Item {
+/// A symbol of diameter `d` centred on (cx, cy), or nothing at all for [`Symbol::None`].
+///
+/// The outline is given as offsets from the centre, so turning a graph on its side moves the
+/// symbol without stretching it.
+pub fn marker(symbol: Symbol, cx: f64, cy: f64, d: f64, fill: Color) -> Option<Item> {
     let r = d / 2.0;
-    if symbol == Symbol::Circle {
-        return Item::Circle { cx, cy, r, fill: Some(fill), stroke: None };
+    match symbol {
+        Symbol::None => return None,
+        Symbol::Circle => return Some(Item::Circle { cx, cy, r, fill: Some(fill), stroke: None }),
+        _ => {}
     }
     // Shapes are scaled so each covers about the same area as the circle of diameter `d`.
     let points: Vec<(f64, f64)> = match symbol {
-        Symbol::Circle => unreachable!(),
+        Symbol::None | Symbol::Circle => unreachable!(),
         Symbol::Square => {
             let h = r * 0.886;
-            vec![(cx - h, cy - h), (cx + h, cy - h), (cx + h, cy + h), (cx - h, cy + h)]
+            vec![(-h, -h), (h, -h), (h, h), (-h, h)]
         }
         Symbol::TriangleUp => {
             let s = r * 1.347;
-            vec![(cx, cy - s), (cx + s * COS30, cy + s / 2.0), (cx - s * COS30, cy + s / 2.0)]
+            vec![(0.0, -s), (s * COS30, s / 2.0), (-s * COS30, s / 2.0)]
         }
         Symbol::TriangleDown => {
             let s = r * 1.347;
-            vec![(cx, cy + s), (cx + s * COS30, cy - s / 2.0), (cx - s * COS30, cy - s / 2.0)]
+            vec![(0.0, s), (s * COS30, -s / 2.0), (-s * COS30, -s / 2.0)]
         }
         Symbol::Diamond => {
             let s = r * 1.253;
-            vec![(cx, cy - s), (cx + s, cy), (cx, cy + s), (cx - s, cy)]
+            vec![(0.0, -s), (s, 0.0), (0.0, s), (-s, 0.0)]
         }
         Symbol::Hexagon => {
             let s = r * 1.1;
             (0..6).map(|k| {
                 let a = std::f64::consts::PI / 3.0 * k as f64 - std::f64::consts::FRAC_PI_2;
-                (cx + s * a.cos(), cy + s * a.sin())
+                (s * a.cos(), s * a.sin())
             }).collect()
         }
     };
-    Item::Polygon { points, fill: Some(fill), stroke: None }
+    Some(Item::Marker { cx, cy, points, fill: Some(fill), stroke: None })
 }
 
 const COS30: f64 = 0.866_025_403_784_438_6;

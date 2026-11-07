@@ -1,7 +1,7 @@
 //! Window layout: ribbon toolbar, navigator (Data Tables / Results / Graphs),
 //! centre area, context sidebar and status bar.
 
-use iced::widget::{button, column, container, hover, row, rule, scrollable, space, text, toggler, tooltip, Column};
+use iced::widget::{button, column, container, hover, row, rule, scrollable, space, text, text_input, toggler, tooltip, Column};
 use iced::{Alignment, Color, Element, Fill, Length};
 
 use otto_core::{GraphKind, Palette};
@@ -80,6 +80,20 @@ pub fn elide(s: &str, max: usize) -> String {
 
 pub fn heading<'a>(s: &str) -> El<'a> {
     text(s.to_uppercase()).size(10.5).color(style::MUTED).into()
+}
+
+/// A text field holding a draft: what has been typed so far, or `current` while nothing
+/// has. Enter commits it.
+pub fn draft_input<'a>(app: &'a App, key: crate::app::Draft, current: String, placeholder: &'a str, size: f32) -> El<'a> {
+    let value = app.drafts.get(&key).cloned().unwrap_or(current);
+    let k2 = key.clone();
+    text_input(placeholder, &value)
+        .on_input(move |s| Message::Draft(key.clone(), s))
+        .on_submit(Message::Commit(k2))
+        .size(size)
+        .padding([5, 7])
+        .width(Fill)
+        .into()
 }
 
 pub fn tip<'a>(content: impl Into<El<'a>>, hint: impl text::IntoFragment<'a>) -> El<'a> {

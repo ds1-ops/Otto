@@ -54,8 +54,12 @@ pub enum Item {
     Group { id: String, items: Vec<Item> },
     Line { x1: f64, y1: f64, x2: f64, y2: f64, stroke: Stroke },
     Polyline { points: Vec<(f64, f64)>, stroke: Stroke },
-    /// A closed, optionally filled shape (symbols other than circles, violin outlines).
+    /// A closed, optionally filled shape (violin and box outlines).
     Polygon { points: Vec<(f64, f64)>, fill: Option<Color>, stroke: Option<Stroke> },
+    /// A rigid shape pinned to (cx, cy): `points` are offsets from the centre in pt, so moving
+    /// the centre never changes the outline. Non-circular symbols are drawn this way; a violin
+    /// or box outline stays a `Polygon`, because that one is meant to follow the frame.
+    Marker { cx: f64, cy: f64, points: Vec<(f64, f64)>, fill: Option<Color>, stroke: Option<Stroke> },
     Rect { x: f64, y: f64, w: f64, h: f64, fill: Option<Color>, stroke: Option<Stroke> },
     Circle { cx: f64, cy: f64, r: f64, fill: Option<Color>, stroke: Option<Stroke> },
     /// Text whose baseline passes through (x, y), rotated by `rotate` degrees (negative = counter-clockwise).

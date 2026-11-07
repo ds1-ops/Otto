@@ -107,9 +107,27 @@ impl Func {
     }
 }
 
-/// Every function the formula bar understands, for the hint under it.
-pub const FUNCTIONS: &[&str] =
-    &["log10(x)", "log2(x)", "ln(x)", "log(x, base)", "exp(x)", "sqrt(x)", "abs(x)", "round(x)", "floor(x)", "ceil(x)", "min(a, b, …)", "max(a, b, …)"];
+/// Every function the formula bar understands, each with a line saying what it does. The
+/// formula field shows one chip per entry, and a typo is answered with the signatures.
+pub const FUNCTION_HELP: &[(&str, &str)] = &[
+    ("log10(x)", "Logarithm base 10 — the one a log axis counts in."),
+    ("log2(x)", "Logarithm base 2, for fold changes."),
+    ("ln(x)", "Natural logarithm, base e."),
+    ("log(x, base)", "Logarithm in any base."),
+    ("exp(x)", "e to the power of x, which undoes ln."),
+    ("sqrt(x)", "Square root."),
+    ("abs(x)", "Distance from zero, sign dropped."),
+    ("round(x)", "To the nearest whole number."),
+    ("floor(x)", "Down to a whole number."),
+    ("ceil(x)", "Up to a whole number."),
+    ("min(a, b, …)", "The smallest of its arguments."),
+    ("max(a, b, …)", "The largest of its arguments."),
+];
+
+/// The signatures alone, for an error message.
+pub fn function_signatures() -> String {
+    FUNCTION_HELP.iter().map(|(sig, _)| *sig).collect::<Vec<_>>().join(", ")
+}
 
 #[derive(Clone, Debug, PartialEq)]
 enum Token {
@@ -289,7 +307,7 @@ impl<'a> Parser<'a> {
                         }
                         return Ok(Node::Call { f, args });
                     }
-                    return Err(CoreError::Invalid(format!("there is no function called '{name}' ({})", FUNCTIONS.join(", "))));
+                    return Err(CoreError::Invalid(format!("there is no function called '{name}' ({})", function_signatures())));
                 }
                 Ok(Node::Column(self.column(&name)?))
             }

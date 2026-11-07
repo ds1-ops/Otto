@@ -1227,17 +1227,27 @@ fn focus_pick<'a>(app: &'a App, spec: &'a GraphSpec) -> El<'a> {
     )
 }
 
-/// Circles throughout, or a different shape per data set. Picking one shape for every set
-/// is left to `graph_set_symbols`: by hand there is nothing to gain from it.
+/// Circles throughout, a different shape per data set, or no markers at all (which reads
+/// better on a large data set). Picking one particular shape for every set is left to
+/// `graph_set_symbols`: by hand there is nothing to gain from it.
 fn symbol_pick<'a>(spec: &'a GraphSpec) -> El<'a> {
     const CIRCLES: &str = "Circles";
     const VARY: &str = "Different per data set";
+    const NONE: &str = "No symbols";
     let gid = spec.id.clone();
     let varies = spec.symbols.len() > 1 && spec.symbols.iter().any(|s| *s != spec.symbols[0]);
-    let current = if varies { VARY } else { CIRCLES };
-    pick_list(vec![CIRCLES, VARY], Some(current), move |choice: &str| {
+    let off = !spec.symbols.is_empty() && spec.symbols.iter().all(|s| *s == otto_core::Symbol::None);
+    let current = if off {
+        NONE
+    } else if varies {
+        VARY
+    } else {
+        CIRCLES
+    };
+    pick_list(vec![CIRCLES, VARY, NONE], Some(current), move |choice: &str| {
+        let symbols = if choice == NONE { vec![otto_core::Symbol::None] } else { Vec::new() };
         let vary = choice == VARY;
-        Message::Cmd(Command::GraphSetSymbols(GraphSymbolsArgs { graph: Some(gid.clone()), symbols: Vec::new(), vary }))
+        Message::Cmd(Command::GraphSetSymbols(GraphSymbolsArgs { graph: Some(gid.clone()), symbols, vary }))
     })
     .text_size(13)
     .width(Fill)

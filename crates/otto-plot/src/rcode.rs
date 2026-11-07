@@ -512,7 +512,7 @@ pub fn generate(spec: &GraphSpec, data: &PlotData, scene: &Scene, brackets: &[cr
             }
             let shape = r_shape(spec.symbol(0));
             if individual {
-                if kind != GraphKind::XyLine {
+                if let (true, Some(shape)) = (kind != GraphKind::XyLine, shape) {
                     layers.push(format!("geom_point(size = pt_size, shape = {shape}{fixed})"));
                 }
             } else if kind == GraphKind::XyLine {
@@ -529,7 +529,9 @@ pub fn generate(spec: &GraphSpec, data: &PlotData, scene: &Scene, brackets: &[cr
                         r_num(cap_data)
                     ));
                 }
-                layers.push(format!("stat_summary(fun = {center_fun}, geom = \"point\", size = pt_size, shape = {shape}{fixed})"));
+                if let Some(shape) = shape {
+                    layers.push(format!("stat_summary(fun = {center_fun}, geom = \"point\", size = pt_size, shape = {shape}{fixed})"));
+                }
             }
             if multi {
                 scales.push(format!(
@@ -706,16 +708,18 @@ fn r_labels(t: &AxisTicks, numbers: AxisNumbers) -> Vec<String> {
     }
 }
 
-/// ggplot2's `shape` code for an Otto symbol (all of them filled).
-fn r_shape(sym: Symbol) -> u8 {
-    match sym {
+/// ggplot2's `shape` code for an Otto symbol (all of them filled), or nothing when the
+/// symbols are off, in which case the point layer is left out altogether.
+fn r_shape(sym: Symbol) -> Option<u8> {
+    Some(match sym {
         Symbol::Circle => 16,
         Symbol::Square => 15,
         Symbol::TriangleUp => 17,
         Symbol::TriangleDown => 25,
         Symbol::Diamond => 18,
         Symbol::Hexagon => 19,
-    }
+        Symbol::None => return None,
+    })
 }
 
 fn scene_has_rotated_x(scene: &Scene) -> bool {

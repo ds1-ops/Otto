@@ -66,7 +66,8 @@ struct Layout {
 /// diagonal: a category's distance from the left becomes its distance from the top, and a
 /// value's height above the foot becomes its distance from the left. Doing it this way
 /// means the beeswarm, the stacking, the whiskers and the kernel densities are the same
-/// code in both directions, and a marker stays a circle because only its centre moves.
+/// code in both directions, and a marker keeps its shape because only its centre moves: a
+/// circle its radius, every other symbol the offsets it is drawn from.
 ///
 /// Only the data layers go through this -- they hold no text, which would come out
 /// sideways. The axes, their labels and the legend are drawn where they belong instead.
@@ -104,10 +105,15 @@ impl Transpose {
                 let (bx, by) = self.point(x + w, y + h);
                 Item::Rect { x: ax.min(bx), y: ay.min(by), w: (bx - ax).abs(), h: (by - ay).abs(), fill, stroke }
             }
-            // A symbol keeps its size and shape; only where it sits changes.
+            // A symbol keeps its size and shape; only where it sits changes. Its outline is
+            // in pt around the centre, so the frame's proportions never reach it.
             Item::Circle { cx, cy, r, fill, stroke } => {
                 let (cx, cy) = self.point(cx, cy);
                 Item::Circle { cx, cy, r, fill, stroke }
+            }
+            Item::Marker { cx, cy, points, fill, stroke } => {
+                let (cx, cy) = self.point(cx, cy);
+                Item::Marker { cx, cy, points, fill, stroke }
             }
             Item::Text { .. } => item,
         }
@@ -786,11 +792,11 @@ fn emit(data: &PlotData, spec: &GraphSpec, theme: &Theme, lay: &Layout, brackets
                     };
                     bars.extend(body);
                     let shape = symbol_of(slot.set, slot.x);
-                    let mut marks: Vec<Item> = outliers.iter().map(|&y| marker(shape, cx, y, theme.marker_size, Color::BLACK)).collect();
+                    let mut marks: Vec<Item> = outliers.iter().filter_map(|&y| marker(shape, cx, y, theme.marker_size, Color::BLACK)).collect();
                     if data.summary.replicates == Replicates::Individual {
                         let ys: Vec<f64> = values.iter().map(|&v| y_px(v)).collect();
                         let offsets = swarm(&ys, theme.marker_size, bw * 0.35);
-                        marks = ys.iter().zip(&offsets).map(|(&y, &dx)| marker(shape, cx + dx, y, theme.marker_size, Color::BLACK)).collect();
+                        marks = ys.iter().zip(&offsets).filter_map(|(&y, &dx)| marker(shape, cx + dx, y, theme.marker_size, Color::BLACK)).collect();
                     }
                     points.push(Item::Group { id, items: marks });
                     continue;
@@ -811,7 +817,7 @@ fn emit(data: &PlotData, spec: &GraphSpec, theme: &Theme, lay: &Layout, brackets
                 let offsets = swarm(&ys, theme.marker_size, bw * 0.4);
                 let dot = point_on_bar(fill);
                 let shape = symbol_of(slot.set, slot.x);
-                let group_points = ys.iter().zip(&offsets).map(|(&y, &dx)| marker(shape, cx + dx, y, theme.marker_size, dot)).collect();
+                let group_points = ys.iter().zip(&offsets).filter_map(|(&y, &dx)| marker(shape, cx + dx, y, theme.marker_size, dot)).collect();
                 points.push(Item::Group { id, items: group_points });
                 if has_error(data) && g.high > g.low && on_y(g.low) && on_y(g.high) {
                     errors.extend(error_bar(cx, y_px(g.low), y_px(g.high), bw * theme.cap_frac, black));
@@ -911,7 +917,7 @@ fn emit(data: &PlotData, spec: &GraphSpec, theme: &Theme, lay: &Layout, brackets
                 if individual {
                     if symbols {
                         for p in data.points_in_set(si).filter(|p| shown(p.x.num(), p.y)) {
-                            set_marks.push(marker(shape, x_px(p.x.num()), y_px(p.y), theme.marker_size, color));
+                            set_marks.extend(marker(shape, x_px(p.x.num()), y_px(p.y), theme.marker_size, color));
                         }
                     }
                 } else {
@@ -922,7 +928,7 @@ fn emit(data: &PlotData, spec: &GraphSpec, theme: &Theme, lay: &Layout, brackets
                             errors.extend(error_bar(cx, clamp_py(y_px(g.low)), clamp_py(y_px(g.high)), theme.xy_cap, stroke));
                         }
                         if symbols {
-                            set_marks.push(marker(shape, cx, y_px(g.center), theme.marker_size, color));
+                            set_marks.extend(marker(shape, cx, y_px(g.center), theme.marker_size, color));
                         }
                     }
                 }
@@ -1252,8 +1258,22 @@ fn legend(data: &PlotData, spec: &GraphSpec, theme: &Theme, lay: &Layout) -> Vec
             if matches!(data.kind, GraphKind::XyPointsLine | GraphKind::XyLine | GraphKind::Survival) {
                 items.push(Item::Line { x1: x0, y1: yc, x2: x0 + sw, y2: yc, stroke: Stroke { color, width: theme.line_width } });
             }
+            let line_drawn = matches!(data.kind, GraphKind::XyPointsLine | GraphKind::XyLine | GraphKind::Survival);
             if !matches!(data.kind, GraphKind::Survival | GraphKind::XyLine) {
-                items.push(marker(spec.symbol(i), x0 + sw / 2.0, yc, theme.marker_size, color));
+                match marker(spec.symbol(i), x0 + sw / 2.0, yc, theme.marker_size, color) {
+                    Some(m) => items.push(m),
+                    // With the symbols off and no line to carry the colour, the legend
+                    // falls back to a small square: otherwise the entry is a bare name.
+                    None if !line_drawn => items.push(Item::Rect {
+                        x: x0 + sw / 2.0 - s / 2.0,
+                        y: yc - s / 2.0,
+                        w: s,
+                        h: s,
+                        fill: Some(color),
+                        stroke: None,
+                    }),
+                    None => {}
+                }
             }
         }
         items.push(text(x0 + sw + 2.5, yc + cap / 2.0, name.clone(), fs, Anchor::Start, 0.0));

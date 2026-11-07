@@ -757,6 +757,8 @@ impl Engine {
                 g.symbols = if a.vary {
                     (0..n.max(1)).map(|i| otto_core::SYMBOL_CYCLE[i % otto_core::SYMBOL_CYCLE.len()]).collect()
                 } else {
+                    // A shorter list repeats over the data sets; that is `GraphSpec::symbol`'s
+                    // doing, so it is stored as it was given.
                     a.symbols.clone()
                 };
                 Ok(self.graph_outcome(gi, "Updated"))

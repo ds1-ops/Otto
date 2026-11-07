@@ -109,6 +109,14 @@ fn write_items(out: &mut String, items: &[Item], font: &str, depth: usize) {
                 write_points(out, points);
                 let _ = writeln!(out, r#"" fill="{fill}"{stroke}/>"#);
             }
+            Item::Marker { cx, cy, points, fill, stroke } => {
+                let fill = fill.map_or("none".to_string(), |c| c.hex());
+                let stroke = stroke.as_ref().map_or(String::new(), |s| stroke_attrs(s) + r#" stroke-linejoin="miter""#);
+                let around: Vec<(f64, f64)> = points.iter().map(|(dx, dy)| (cx + dx, cy + dy)).collect();
+                let _ = write!(out, r#"{indent}<polygon points=""#);
+                write_points(out, &around);
+                let _ = writeln!(out, r#"" fill="{fill}"{stroke}/>"#);
+            }
             Item::Rect { x, y, w, h, fill, stroke } => {
                 let fill = fill.map_or("none".to_string(), |c| c.hex());
                 let stroke = stroke.as_ref().map_or(String::new(), |s| stroke_attrs(s) + r#" stroke-linejoin="miter""#);

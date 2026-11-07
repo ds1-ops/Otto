@@ -9,7 +9,7 @@ use iced::{Alignment, Fill, Length};
 use otto_core::{Column, ColumnKind, ColumnType, DataTable};
 use otto_engine::{AddColumnArgs, AddRowsArgs, Command};
 
-use crate::app::{App, Message, CELL_EDITOR, GRID_COLUMNS, GRID_SCROLL, HEADER_EDITOR, ROW_HEIGHT};
+use crate::app::{App, Draft, Message, CELL_EDITOR, GRID_COLUMNS, GRID_SCROLL, HEADER_EDITOR, ROW_HEIGHT};
 use crate::icons::{icon, Icon};
 use crate::style;
 use crate::view::{caption, El};
@@ -108,17 +108,7 @@ pub fn view<'a>(app: &'a App, t: &'a DataTable) -> El<'a> {
         header = header.push(el);
     }
     header = header.push(space().width(cpad_r));
-    let add_col = button(icon(Icon::Plus, 14.0, style::MUTED))
-        .padding([6, 12])
-        .style(style::tool)
-        .on_press(Message::Cmd(Command::TableAddColumn(AddColumnArgs {
-            table: Some(t.id.clone()),
-            name: t.unique_column_name(&format!("Column {}", t.ncols() + 1)),
-            kind: ColumnKind::Numeric,
-            at: None,
-            values: Vec::new(),
-        })));
-    header = header.push(crate::view::tip(add_col, "Add a column"));
+    header = header.push(add_column(app, t));
 
     // Visible rows only.
     let first = ((app.grid.scroll_y / ROW_HEIGHT).floor() as usize).saturating_sub(4);
@@ -248,4 +238,93 @@ mod tests {
         assert_eq!((first, last), (2, 5));
         assert_eq!(before, 200.0);
     }
+}
+
+/// Dropdown id of the table's "add column" menu.
+pub const ADD_COLUMN_MENU: &str = "add-column";
+/// Dropdown id of its formula field, which the menu's second choice opens.
+pub const ADD_COLUMN_FORMULA: &str = "add-column-formula";
+
+/// The `+` at the end of the header row: a menu with the two kinds of column there are to
+/// add. An empty one goes in straight away; a calculated one needs its formula, so the
+/// menu makes room for it where the button is instead of sending the user to the panel.
+fn add_column<'a>(app: &'a App, t: &'a DataTable) -> El<'a> {
+    let formula = app.open_dropdown.as_deref() == Some(ADD_COLUMN_FORMULA);
+    let open = formula || app.open_dropdown.as_deref() == Some(ADD_COLUMN_MENU);
+    let anchor = button(icon(Icon::Plus, 14.0, style::MUTED))
+        .padding([6, 12])
+        .style(style::tool)
+        .on_press(Message::ToggleDropdown(if formula { ADD_COLUMN_FORMULA } else { ADD_COLUMN_MENU }.to_string()));
+    let anchor = crate::view::tip(anchor, "Add a column");
+    let menu: El = if formula { formula_menu(app, t) } else { kind_menu(t) };
+    crate::dropdown::drop_down(anchor, menu, open, Message::CloseDropdown).into()
+}
+
+/// Empty column or calculated column.
+fn kind_menu(t: &DataTable) -> El<'_> {
+    let choice = |label: &'static str, hint: &'static str, msg: Message| -> El<'static> {
+        button(column![text(label).size(13), caption(hint)].spacing(2))
+            .width(Fill)
+            .padding([6, 8])
+            .style(style::tile(false))
+            .on_press(msg)
+            .into()
+    };
+    container(
+        column![
+            choice(
+                "Empty column",
+                "A blank numeric column to type into.",
+                Message::Cmd(Command::TableAddColumn(AddColumnArgs {
+                    table: Some(t.id.clone()),
+                    name: t.unique_column_name(&format!("Column {}", t.ncols() + 1)),
+                    kind: ColumnKind::Numeric,
+                    at: None,
+                    values: Vec::new(),
+                })),
+            ),
+            choice(
+                "Calculated column",
+                "A value per row, worked out from the other columns.",
+                Message::ToggleDropdown(ADD_COLUMN_FORMULA.to_string()),
+            ),
+        ]
+        .spacing(4),
+    )
+    .padding(8)
+    .width(250)
+    .style(style::menu)
+    .into()
+}
+
+/// The formula field, with every function Otto understands as a chip that says what it does.
+fn formula_menu<'a>(app: &'a App, t: &'a DataTable) -> El<'a> {
+    const PER_ROW: usize = 3;
+    let chips: Vec<El> = otto_core::formula::FUNCTION_HELP
+        .iter()
+        .map(|(sig, help)| crate::view::tip(container(caption(*sig)).padding([2, 5]).style(style::card), *help))
+        .collect();
+    let mut chip_rows = column![].spacing(3);
+    let mut chips = chips.into_iter().peekable();
+    while chips.peek().is_some() {
+        let mut r: Vec<El> = Vec::new();
+        for _ in 0..PER_ROW {
+            r.push(chips.next().unwrap_or_else(|| space::horizontal().into()));
+        }
+        chip_rows = chip_rows.push(row(r).spacing(3));
+    }
+    container(
+        column![
+            crate::view::heading("Calculated column"),
+            crate::view::draft_input(app, Draft::NewFormula(t.id.clone()), String::new(), "e.g. log10(IL2 + 1)", 13.0),
+            caption("A value per row. Press Enter to add it. Column names with spaces go in [brackets]."),
+            caption("+ - * / ^ and, pointed at for what each one does:"),
+            chip_rows,
+        ]
+        .spacing(6),
+    )
+    .padding(8)
+    .width(330)
+    .style(style::menu)
+    .into()
 }

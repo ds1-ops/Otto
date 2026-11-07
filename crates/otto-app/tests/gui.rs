@@ -592,13 +592,19 @@ fn import_wizard_sorts_out_a_messy_file() {
     assert_eq!(s.preview.data_rows, 3);
     snapshot(&app, "import-wizard");
 
-    // This file is wide: a column per dose. Melting it gives the shape a graph plots
-    // from, with Well carried down so each measurement still knows its row.
+    // This file is wide: a column per dose. Clicking the two dose columns and melting
+    // them gives the shape a graph plots from, with Well carried down so each measurement
+    // still knows its row. One column is not enough to melt, so the button waits.
+    update(&mut app, Message::Dialog(DialogMsg::ImportToggleColumn(1)));
+    update(&mut app, Message::Dialog(DialogMsg::ImportToggleColumn(2)));
     update(&mut app, Message::Dialog(DialogMsg::ImportUnpivot(true)));
     let Some(Dialog::Import(s)) = &app.dialog else { panic!("still open") };
     let u = s.options.unpivot.as_ref().expect("melting is on");
-    assert_eq!(u.keep, ["Well"], "the leading non-numeric column is guessed as the identifier");
-    update(&mut app, Message::Dialog(DialogMsg::ImportUnpivotName("Dose".into())));
+    assert_eq!(u.keep, ["Well"], "the column that was not picked identifies the row");
+    let melted = s.melted.as_ref().expect("the preview is the melted table");
+    assert_eq!(melted.names, vec!["Well", "Condition", "Value"], "the two new columns name themselves");
+    assert_eq!(melted.rows.len(), 6, "three rows of two measurements");
+    assert!(s.unpivot_error.is_none());
     snapshot(&app, "import-wizard-unpivot");
 
     update(&mut app, Message::Dialog(DialogMsg::ImportUnpivot(false)));

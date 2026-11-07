@@ -91,6 +91,14 @@ impl Painter {
                     self.restore(old_brush);
                     self.restore(old_pen);
                 }
+                Item::Marker { cx, cy, points, fill, stroke } => {
+                    let old_pen = self.select_pen(stroke.as_ref());
+                    let old_brush = self.select_brush(*fill);
+                    let pts: Vec<POINT> = points.iter().map(|(dx, dy)| POINT { x: u(cx + dx), y: u(cy + dy) }).collect();
+                    let _ = Polygon(self.hdc, &pts);
+                    self.restore(old_brush);
+                    self.restore(old_pen);
+                }
                 Item::Rect { x, y, w, h, fill, stroke } => {
                     let old_pen = self.select_pen(stroke.as_ref());
                     let old_brush = self.select_brush(*fill);

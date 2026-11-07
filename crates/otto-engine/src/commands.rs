@@ -1709,7 +1709,7 @@ commands! {
     GraphSetPalette = "graph_set_palette" (GraphPaletteArgs) [true, false];
     /// Put data sets in focus: the first named takes the palette's red, the second its blue, and the rest follow behind them. In highlight mode every other data set turns gray. Names are data sets as analysis_list_data_sets reports them (the bars of a column graph).
     GraphSetFocus = "graph_set_focus" (GraphFocusArgs) [true, false];
-    /// Set the symbol shape of each data set (circle, square, triangle_up, triangle_down, diamond, hexagon), or vary them automatically. Circles everywhere is the default.
+    /// Set the symbol shape of each data set (circle, square, triangle_up, triangle_down, diamond, hexagon, or none for no markers at all, which reads better on a large data set), or vary them automatically. A shorter list repeats, so ["none"] turns every set's markers off. Circles everywhere is the default.
     GraphSetSymbols = "graph_set_symbols" (GraphSymbolsArgs) [true, false];
     /// Volcano plot settings: the fold-change and P cutoffs, whether Y is already -log10(P), and which column labels the most significant points.
     GraphSetVolcano = "graph_set_volcano" (GraphVolcanoArgs) [true, false];

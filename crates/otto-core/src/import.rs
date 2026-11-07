@@ -549,6 +549,28 @@ pub struct ImportPreview {
     pub data_rows: usize,
 }
 
+/// What the melted table would look like, for the wizard to show in place of the file: the
+/// first rows are imported for real and the long table read back off them, so the preview
+/// cannot disagree with what importing produces. Blank measurements are kept, so the row
+/// count is the wide one times the melted columns.
+pub fn preview_melted(grid: &[Vec<RawCell>], options: &ImportOptions, decimal_comma: bool) -> Result<ImportPreview, CoreError> {
+    // Enough of the file for the rows that are shown: melting a long file in full on every
+    // click would be a table built per keystroke.
+    let end = grid.len().min(options.rows.len() + PREVIEW_ROWS);
+    let long = table_from_grid("preview", "preview", grid[..end].to_vec(), options, decimal_comma)?;
+    let rows = (0..long.nrows.min(PREVIEW_ROWS))
+        .map(|r| (RowRole::Data, long.columns.iter().map(|c| c.display(r)).collect()))
+        .collect();
+    Ok(ImportPreview {
+        names: long.columns.iter().map(|c| c.name.clone()).collect(),
+        kinds: long.columns.iter().map(|c| c.column_type()).collect(),
+        include: vec![true; long.ncols()],
+        rows,
+        total_rows: long.nrows,
+        data_rows: long.nrows,
+    })
+}
+
 /// Builds the wizard's preview of a grid under `options`.
 pub fn preview(grid: &[Vec<RawCell>], options: &ImportOptions, decimal_comma: bool) -> ImportPreview {
     let (names, rows) = split_grid(grid, options);

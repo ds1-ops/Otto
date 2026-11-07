@@ -458,6 +458,9 @@ pub enum Symbol {
     TriangleDown,
     Diamond,
     Hexagon,
+    /// No marker at all: cleaner on a large data set, where the points are a solid mass.
+    /// Lines, bars and error bars are drawn as they always were.
+    None,
 }
 
 simple_display!(Symbol {
@@ -467,9 +470,11 @@ simple_display!(Symbol {
     TriangleDown => "Triangle down",
     Diamond => "Diamond",
     Hexagon => "Hexagon",
+    None => "None",
 });
 
-/// The order symbols are handed out in when a graph varies them per data set.
+/// The order symbols are handed out in when a graph varies them per data set. `None` is not
+/// in it: varying symbols is for telling data sets apart, and a missing one tells nothing.
 pub const SYMBOL_CYCLE: [Symbol; 6] = [
     Symbol::Circle,
     Symbol::Square,
@@ -809,9 +814,13 @@ impl GraphSpec {
         self.locked.is_some()
     }
 
-    /// The symbol of data set `i`: what was chosen for it, else a circle.
+    /// The symbol of data set `i`: what was chosen for it, else a circle. A list shorter
+    /// than the number of data sets repeats, so one shape -- "none", say -- covers them all.
     pub fn symbol(&self, i: usize) -> Symbol {
-        self.symbols.get(i).copied().unwrap_or_default()
+        if self.symbols.is_empty() {
+            return Symbol::default();
+        }
+        self.symbols[i % self.symbols.len()]
     }
 
     pub fn new(id: impl Into<String>, name: impl Into<String>, table_id: impl Into<String>, kind: GraphKind) -> Self {
