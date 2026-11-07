@@ -353,6 +353,29 @@ pub struct Derived {
     pub ci: Option<(f64, f64)>,
 }
 
+/// One unknown read off a fitted curve: the X of a given Y, with the interval in which the
+/// curve's confidence band reaches that Y. An end of that interval is `NaN` when the band
+/// never reaches the Y on that side, and `note` says what is wrong with a value Otto could
+/// not read off the curve (`x` is then `NaN`).
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct Interpolated {
+    #[serde(deserialize_with = "de::num")]
+    pub y: f64,
+    #[serde(deserialize_with = "de::num")]
+    pub x: f64,
+    #[serde(default, deserialize_with = "de::nums")]
+    pub ci: Vec<f64>,
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+impl Interpolated {
+    /// The interval's low and high end, each `NaN` when the band does not reach the Y there.
+    pub fn bounds(&self) -> (f64, f64) {
+        (self.ci.first().copied().unwrap_or(f64::NAN), self.ci.get(1).copied().unwrap_or(f64::NAN))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct CurveFit {
     pub model: String,
@@ -372,6 +395,9 @@ pub struct CurveFit {
     pub converged: bool,
     #[serde(default)]
     pub curve: Curve,
+    /// Unknowns read off the curve, in the order they were sent.
+    #[serde(default)]
+    pub interpolated: Vec<Interpolated>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]

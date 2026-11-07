@@ -472,3 +472,91 @@ fn contingency_tests_for_trend_across_ordered_columns() {
     assert!(!t.contains("Odds ratio"), "{t}");
 }
 
+
+/// Unknowns -- rows with a Y value but no X -- read off a 4PL standard curve. The
+/// noise-free standards come from Bottom = 0, Top = 100, LogEC50 = -6, HillSlope = 1, so
+/// the X of each unknown is known in closed form: y = 100 / (1 + 10^(-6 - x)).
+#[test]
+fn interpolates_unknowns_from_the_standard_curve() {
+    require_r!();
+    let f = |x: f64| 100.0 / (1.0 + 10f64.powf(-6.0 - x));
+    let mut csv = String::from("Sample,LogDose,Response
+");
+    for i in 0..13 {
+        let x = -9.0 + 0.5 * i as f64;
+        csv.push_str(&format!("Std {i},{x},{}
+", f(x)));
+    }
+    // Three unknowns: the middle of the curve, its foot, and a Y above Top (unreadable).
+    csv.push_str("Serum A,,50
+Serum B,,20
+Serum C,,120
+");
+    let mut e = engine(&csv, "xy_points", "LogDose", "Response", None);
+    let t = e
+        .call("analysis_create_curve_fit", json!({ "model": "agonist_4pl", "interpolate": { "unknowns": true }, "output": { "digits": 6 } }))
+        .unwrap()
+        .text
+        .unwrap();
+
+    // The unknowns are not plotted and did not enter the fit: the 13 standards were fitted.
+    assert_eq!(csv_row(&t, "# Y values analyzed")[1], "13");
+    assert!(t.contains("Interpolated unknowns (95% CI)"), "{t}");
+    // Each row carries its own columns, with the X column filled in from the curve:
+    // Sample, LogDose (interpolated), Response, X lower, X upper, Note.
+    let a = csv_row(&t, "Serum A");
+    assert_eq!(a[2], "50", "{t}");
+    close(&a[1], -6.0, 1e-4);
+    close(&csv_row(&t, "Serum B")[1], -6.0 - 4f64.log10(), 1e-4);
+    // A Y the curve never reaches has no X, and says so.
+    let c = csv_row(&t, "Serum C");
+    assert!(c[1].is_empty(), "{t}");
+    assert!(c.last().unwrap().contains("outside the curve"), "{t}");
+
+    // Turning it off drops the section again.
+    let t = e.call("analysis_edit_curve_fit", json!({ "interpolate": { "unknowns": false } })).unwrap().text.unwrap();
+    assert!(!t.contains("Interpolated unknowns"), "{t}");
+}
+
+/// The confidence interval of an interpolated X: the Xs where the curve's confidence band
+/// reaches that Y. Needs scatter -- a noise-free fit has no band at all -- so this uses the
+/// noisy 4PL data of `four_parameter_fit_matches_reference_values`, whose fit is
+/// Bottom 10.84184, Top 90.25131, LogEC50 -5.994707, HillSlope 1.231836; a response of 50
+/// sits at X = -6.00441.
+#[test]
+fn interpolated_x_comes_with_a_confidence_interval() {
+    require_r!();
+    let x: Vec<f64> = (0..13).map(|i| -9.0 + 0.5 * i as f64).collect();
+    let noisy = [11.057, 12.545, 11.309, 7.339, 17.464, 27.4, 48.389, 75.683, 86.346, 89.634, 89.768, 91.56, 87.771];
+    let mut csv = String::from("LogDose,Response
+");
+    for (a, b) in x.iter().zip(noisy) {
+        csv.push_str(&format!("{a},{b}
+"));
+    }
+    csv.push_str(",50
+");
+    let mut e = engine(&csv, "xy_points", "LogDose", "Response", None);
+    let t = e
+        .call("analysis_create_curve_fit", json!({ "model": "agonist_4pl", "interpolate": { "unknowns": true }, "output": { "digits": 6 } }))
+        .unwrap()
+        .text
+        .unwrap();
+    // Columns: LogDose (interpolated), Response, X lower, X upper.
+    let row: Vec<String> = t
+        .lines()
+        .skip_while(|l| !l.contains("Interpolated unknowns"))
+        .nth(2)
+        .unwrap_or_else(|| panic!("no interpolated row in:
+{t}"))
+        .split(',')
+        .map(|c| c.trim().trim_matches('"').to_string())
+        .collect();
+    close(&row[0], -6.00441, 1e-3);
+    let (xhat, lo, hi): (f64, f64, f64) = (row[0].parse().unwrap(), row[2].parse().unwrap(), row[3].parse().unwrap());
+    assert!(lo < xhat && xhat < hi, "{lo} < {xhat} < {hi} in:
+{t}");
+    // The interval is about a tenth of a log wide here, not the whole axis.
+    assert!(hi - lo > 0.01 && hi - lo < 0.5, "interval {lo} to {hi} in:
+{t}");
+}

@@ -88,6 +88,12 @@ pub struct PlotData {
     /// The parts of each data set, one value per `set_columns` entry.
     pub set_parts: Vec<Vec<String>>,
     pub points: Vec<PlotPoint>,
+    /// Rows an XY graph cannot plot because their X is missing, but which do have a Y:
+    /// the unknowns of a standard curve. Their `x` is `NaN`; `set` and `row` are the ones
+    /// a plotted row with the same Group value would have. Empty for every other graph,
+    /// and never drawn or exported -- the curve-fit analysis reads the X of each off the
+    /// fitted curve.
+    pub unknowns: Vec<PlotPoint>,
     pub groups: Vec<GroupStats>,
     /// Where each (data set, X) group's points sit in `points`, and where each data set's
     /// do. Asking every point whether it belongs to a group was a pass over the whole
@@ -359,6 +365,7 @@ pub fn distill(spec: &GraphSpec, table: &DataTable) -> Result<PlotData, PlotErro
     let mut x_columns: Vec<String> = xcols.iter().map(|c| c.name.clone()).collect();
     let mut x_name = x_columns.join(COMBINE_SEP);
     let mut points: Vec<PlotPoint> = Vec::new();
+    let mut unknowns: Vec<PlotPoint> = Vec::new();
     let mut point_labels: Vec<String> = Vec::new();
 
     match kind {
@@ -379,8 +386,12 @@ pub fn distill(spec: &GraphSpec, table: &DataTable) -> Result<PlotData, PlotErro
             }
             for (yi, yc) in ycols.iter().enumerate() {
                 for &r in &rows {
-                    let (Some(xv), Some(yv), Some(set)) = (x.number(r), yc.number(r), set_of(yi, r)) else { continue };
-                    points.push(PlotPoint { row: r, x: XValue::Num(xv), set, y: yv, replicate: 0 });
+                    let (Some(yv), Some(set)) = (yc.number(r), set_of(yi, r)) else { continue };
+                    match x.number(r) {
+                        Some(xv) => points.push(PlotPoint { row: r, x: XValue::Num(xv), set, y: yv, replicate: 0 }),
+                        // A Y without an X: an unknown of a standard curve, kept aside.
+                        None => unknowns.push(PlotPoint { row: r, x: XValue::Num(f64::NAN), set, y: yv, replicate: 0 }),
+                    }
                 }
             }
         }
@@ -553,11 +564,11 @@ pub fn distill(spec: &GraphSpec, table: &DataTable) -> Result<PlotData, PlotErro
     }
 
     // Keep only categories and data sets that have points, preserving order.
-    compact(&mut x_levels, &mut x_parts, &mut points, |p| match &mut p.x {
+    compact(&mut x_levels, &mut x_parts, &mut points, &mut unknowns, |p| match &mut p.x {
         XValue::Cat(i) => Some(i),
         XValue::Num(_) => None,
     });
-    compact(&mut sets, &mut set_parts, &mut points, |p| Some(&mut p.set));
+    compact(&mut sets, &mut set_parts, &mut points, &mut unknowns, |p| Some(&mut p.set));
 
     // Replicates: by the named column. A graph that draws one line per replicate needs
     // it, because the position of a value among the ones at its X says nothing about
@@ -703,6 +714,7 @@ pub fn distill(spec: &GraphSpec, table: &DataTable) -> Result<PlotData, PlotErro
         replicate_name,
         replicates,
         points,
+        unknowns,
         groups,
         by_group,
         by_set,
@@ -710,11 +722,15 @@ pub fn distill(spec: &GraphSpec, table: &DataTable) -> Result<PlotData, PlotErro
     })
 }
 
-/// Removes unused entries of `names` (and their `parts`) and renumbers the indices returned by `index`.
+/// Removes unused entries of `names` (and their `parts`) and renumbers the indices returned
+/// by `index`. `extra` is renumbered along with `points` but does not keep an entry alive:
+/// a data set made up of unknowns alone has no curve to interpolate from, so its unknowns
+/// go with it.
 fn compact(
     names: &mut Vec<String>,
     parts: &mut Vec<Vec<String>>,
     points: &mut [PlotPoint],
+    extra: &mut Vec<PlotPoint>,
     index: impl Fn(&mut PlotPoint) -> Option<&mut usize>,
 ) {
     if names.is_empty() {
@@ -739,6 +755,14 @@ fn compact(
             *i = remap[*i];
         }
     }
+    extra.retain_mut(|p| match index(p) {
+        Some(i) if remap[*i] == usize::MAX => false,
+        Some(i) => {
+            *i = remap[*i];
+            true
+        }
+        None => true,
+    });
     let mut i = 0;
     names.retain(|_| {
         i += 1;

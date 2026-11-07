@@ -87,6 +87,8 @@ pub enum Message {
     ExportDataPicked(Option<PathBuf>),
     ExportCode,
     ExportCodePicked(Option<PathBuf>),
+    /// Put text on the clipboard (a results table, tab separated).
+    CopyText(String),
     /// Save an analysis as a standalone R script (analysis id).
     ExportRScript(String),
     ExportRScriptPicked(String, Option<PathBuf>),
@@ -310,6 +312,9 @@ pub struct App {
     /// out-of-date analysis could be recalculated. Both distill the data table, so they
     /// are worked out once per change instead of once per frame.
     sets: HashMap<String, Vec<(String, usize)>>,
+    /// Rows with a Y but no X per graph the open dialog lists: what a curve fit can
+    /// interpolate. Computed with `sets`, so `view()` never distills a table.
+    unknowns: HashMap<String, usize>,
     recalc: HashMap<String, Result<(), String>>,
     /// Analyses the last command made out of date.
     newly_stale: Vec<String>,
@@ -358,6 +363,7 @@ impl App {
             sections: HashMap::new(),
             reports: Reports::default(),
             sets: HashMap::new(),
+            unknowns: HashMap::new(),
             recalc: HashMap::new(),
             newly_stale: Vec::new(),
             snap_graph: false,
@@ -659,6 +665,17 @@ impl App {
             .into_iter()
             .filter_map(|g| otto_engine::column_tests::list_data_sets(&self.engine.project, &g).ok().map(|s| (g, s)))
             .collect();
+        self.unknowns = self
+            .dialog
+            .as_ref()
+            .map(|d| d.graphs())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|g| {
+                let n = otto_engine::xy_analyses::unknown_rows(&self.engine.project, &g);
+                (g, n)
+            })
+            .collect();
         // Only out-of-date analyses offer "recalculate", so only they need the check.
         self.recalc = self
             .stale
@@ -674,6 +691,11 @@ impl App {
     /// The data sets of a graph the open dialog lists (empty if it lists none).
     pub fn data_sets(&self, graph_id: &str) -> &[(String, usize)] {
         self.sets.get(graph_id).map(|v| v.as_slice()).unwrap_or_default()
+    }
+
+    /// How many rows of a graph the open dialog lists have a Y value but no X.
+    pub fn unknown_rows(&self, graph_id: &str) -> usize {
+        self.unknowns.get(graph_id).copied().unwrap_or(0)
     }
 
     /// How many of a graph's values its log axis cannot show, if it is the graph drawn.
@@ -1076,6 +1098,7 @@ impl App {
                 self.run(Command::GraphExportRCode(ExportCodeArgs { graph: self.graph_id(), path: Some(p.display().to_string()) }));
                 Task::none()
             }
+            Message::CopyText(text) => iced::clipboard::write(text),
             Message::ExportRScript(id) => {
                 let name = self.engine.project.analyses.iter().find(|a| a.id == id).map(|a| a.name.clone()).unwrap_or_else(|| "analysis".into());
                 Task::perform(

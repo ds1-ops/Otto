@@ -249,6 +249,7 @@ op_curve_fit <- function(data, o) {
   })
   values <- c(as.list(par), fixed)
   xs <- curve_x(o, x)
+  unknowns <- num(o$interpolate)
   list(
     model = o$model,
     params = params,
@@ -260,8 +261,90 @@ op_curve_fit <- function(data, o) {
     n = n,
     converged = fit$info %in% 1:4,
     message = fit$message,
-    curve = curve_points(xs, model$f(xs, values))
+    curve = curve_points(xs, model$f(xs, values)),
+    interpolated = if (length(unknowns) == 0) list() else interpolate_unknowns(model, values, free, cov, tq, xs, unknowns, x)
   )
+}
+
+# --- Interpolating unknowns off the fitted curve --------------------------------------
+
+# Every X on `xs`'s range where g crosses zero: the grid locates each crossing, uniroot
+# sharpens it. A flat stretch exactly at zero counts once (its left end).
+roots_of <- function(g, xs) {
+  v <- suppressWarnings(g(xs))
+  v[!is.finite(v)] <- NA_real_
+  out <- numeric(0)
+  for (i in seq_len(length(xs) - 1L)) {
+    a <- v[i]
+    b <- v[i + 1L]
+    if (is.na(a) || is.na(b)) next
+    if (a == 0) {
+      out <- c(out, xs[i])
+    } else if (a * b < 0) {
+      r <- tryCatch(stats::uniroot(g, c(xs[i], xs[i + 1L]), tol = .Machine$double.eps^0.5)$root, error = function(e) NA_real_)
+      if (is.finite(r)) out <- c(out, r)
+    }
+  }
+  last <- v[length(v)]
+  if (!is.na(last) && last == 0) out <- c(out, xs[length(xs)])
+  unique(out)
+}
+
+# Standard error of the fitted curve at each X: the delta method on the free parameters,
+# with the gradient of the model by central differences (no model needs to supply one).
+band_se <- function(model, values, free, cov, x) {
+  if (is.null(cov) || length(free) == 0) return(rep(NA_real_, length(x)))
+  j <- vapply(free, function(nm) {
+    h <- 1e-6 * max(1, abs(values[[nm]]))
+    up <- values
+    dn <- values
+    up[[nm]] <- values[[nm]] + h
+    dn[[nm]] <- values[[nm]] - h
+    (suppressWarnings(model$f(x, up)) - suppressWarnings(model$f(x, dn))) / (2 * h)
+  }, numeric(length(x)))
+  if (!is.matrix(j)) j <- matrix(j, nrow = length(x), dimnames = list(NULL, free))
+  j[!is.finite(j)] <- NA_real_
+  sqrt(pmax(rowSums((j %*% cov[free, free, drop = FALSE]) * j), 0))
+}
+
+# The X of each unknown Y, read off the curve, with its confidence interval from the
+# curve's confidence band: the Xs where the band's two edges pass through that Y (Prism's
+# method -- asymmetric, and honestly wide where the curve flattens).
+interpolate_unknowns <- function(model, values, free, cov, tq, xs, ys, xobs) {
+  f <- function(x) suppressWarnings(model$f(x, values))
+  grid <- seq(min(xs), max(xs), length.out = 2001)
+  band <- function(s) function(x) f(x) + s * tq * band_se(model, values, free, cov, x)
+  has_band <- !is.null(cov) && length(free) > 0 && any(is.finite(band_se(model, values, free, cov, grid)))
+  lapply(ys, function(y) {
+    out <- list(y = y, x = NA_real_, ci = NULL, note = NULL)
+    if (!is.finite(y)) return(out)
+    r <- roots_of(function(x) f(x) - y, grid)
+    if (length(r) == 0) {
+      out$note <- "outside the curve"
+      return(out)
+    }
+    if (length(r) > 1) {
+      out$note <- "the curve reaches this Y more than once"
+      return(out)
+    }
+    out$x <- r[[1]]
+    notes <- character(0)
+    if (out$x < min(xobs) || out$x > max(xobs)) notes <- c(notes, "outside the range of the standards")
+    if (has_band) {
+      # One edge of the band passes through this Y below x, the other above it; which is
+      # which depends on the direction of the curve, so each end is placed by where it is.
+      ends <- vapply(c(1, -1), function(s) {
+        e <- roots_of(function(x) band(s)(x) - y, grid)
+        if (length(e) == 1) e[[1]] else NA_real_
+      }, 0)
+      ci <- c(NA_real_, NA_real_)
+      for (e in ends[is.finite(ends)]) ci[[if (e <= out$x) 1L else 2L]] <- e
+      if (any(is.finite(ci))) out$ci <- arr(ci)
+      if (!all(is.finite(ci))) notes <- c(notes, "the confidence interval runs past the curve")
+    }
+    if (length(notes) > 0) out$note <- paste(notes, collapse = "; ")
+    out
+  })
 }
 
 # Values derived from the parameters, with confidence intervals transformed from the

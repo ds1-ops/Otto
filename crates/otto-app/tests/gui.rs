@@ -720,6 +720,8 @@ fn curve_fit_popup() {
         let x = -9.0 + 0.5 * i as f64;
         text.push_str(&format!("{x},A,{}\n{x},B,{}\n", a[i], b[i]));
     }
+    // Two unknowns, one per drug: a Y value with no X, which the fit can interpolate.
+    text.push_str(",A,50\n,B,50\n");
     let (mut app, _) = App::new(None);
     otto_r::set_background(false);
     app.settings_file = None;
@@ -753,6 +755,11 @@ fn curve_fit_popup() {
     update(&mut app, Message::Dialog(DialogMsg::Tab(Tab::Constraints)));
     update(&mut app, Message::Dialog(DialogMsg::Change(Change::Fix("Bottom".into(), true))));
     snapshot(&app, "dialog-fit-constraints");
+    // The Interpolate tab counts the rows that have a Y but no X and offers to read their
+    // X off the curve.
+    update(&mut app, Message::Dialog(DialogMsg::Tab(Tab::Interpolate)));
+    update(&mut app, Message::Dialog(DialogMsg::Change(Change::Interpolate(true))));
+    snapshot(&app, "dialog-fit-interpolate");
     update(&mut app, Message::Dialog(DialogMsg::ParamsOk));
     assert!(app.dialog.is_none(), "{:?}", app.status);
     // A final graph with both curves.
@@ -761,8 +768,13 @@ fn curve_fit_popup() {
     assert_eq!(app.engine.render_graph(&fin).unwrap().curves.len(), 2);
     snapshot(&app, "fit-final-graph");
     let id = app.engine.project.analyses[0].id.clone();
-    update(&mut app, Message::Cmd(Command::UiNavigate(otto_engine::NavigateArgs { section: otto_engine::Section::Results, item: Some(id) })));
+    update(&mut app, Message::Cmd(Command::UiNavigate(otto_engine::NavigateArgs { section: otto_engine::Section::Results, item: Some(id.clone()) })));
     snapshot(&app, "fit-results");
+    // One interpolated row per unknown, each carrying its own row of the table.
+    let report = app.report(&id).expect("the results of the shown analysis").as_ref().expect("computed");
+    let section = report.sections.iter().find(|s| s.title.starts_with("Interpolated unknowns")).expect("the interpolated unknowns");
+    assert_eq!(section.table.rows.len(), 2, "{:?}", section.table);
+    assert!(section.table.rows.iter().all(|r| r.iter().any(|c| c == "50")), "{:?}", section.table);
     // The statistics engine dialog.
     update(&mut app, Message::Dialog(DialogMsg::OpenEngine));
     snapshot(&app, "dialog-engine");

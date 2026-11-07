@@ -22,9 +22,22 @@ pub fn xy_data_sets(g: &GraphSpec, table: &DataTable) -> Result<Vec<DataSet>, En
             g.name
         )));
     }
-    let data = otto_plot::distill::distill(g, table)?;
-    Ok(data
-        .sets
+    Ok(sets_of(&otto_plot::distill::distill(g, table)?))
+}
+
+/// How many rows of an XY graph's table have a Y value but no X: the unknowns a curve fit
+/// can read off its curve. 0 for a graph whose data cannot be distilled at all.
+pub fn unknown_rows(project: &Project, graph_id: &str) -> usize {
+    let Ok((g, table)) = graph_and_table(project, graph_id) else { return 0 };
+    if g.kind.shape() != otto_core::DataShape::Xy {
+        return 0;
+    }
+    otto_plot::distill::distill(g, table).map(|d| d.unknowns.len()).unwrap_or(0)
+}
+
+/// The data sets of already distilled XY data.
+fn sets_of(data: &otto_plot::PlotData) -> Vec<DataSet> {
+    data.sets
         .iter()
         .enumerate()
         .map(|(si, label)| {
@@ -36,16 +49,24 @@ pub fn xy_data_sets(g: &GraphSpec, table: &DataTable) -> Result<Vec<DataSet>, En
                 x: pts.iter().map(|p| p.x.num()).collect(),
             }
         })
-        .collect())
+        .collect()
 }
 
-/// Data sets to analyse, their graph and table, and the graph's X axis range.
-type Chosen<'a> = (Vec<DataSet>, &'a GraphSpec, &'a DataTable, Option<(f64, f64)>);
+/// Data sets to analyse, their graph and table, the graph's X axis range and the distilled
+/// plot data (which also holds the rows that have a Y but no X: the unknowns).
+type Chosen<'a> = (Vec<DataSet>, &'a GraphSpec, &'a DataTable, Option<(f64, f64)>, otto_plot::PlotData);
 
 /// The chosen data sets of an XY graph (all when none are chosen), plus the X axis range.
 fn chosen<'a>(project: &'a Project, graph_id: &str, wanted: &[String]) -> Result<Chosen<'a>, EngineError> {
     let (g, table) = graph_and_table(project, graph_id)?;
-    let all = xy_data_sets(g, table)?;
+    if g.kind.shape() != otto_core::DataShape::Xy {
+        return Err(EngineError::Invalid(format!(
+            "\"{}\" is a bar graph; curve fits, linear regression and correlation analyse the data sets of an XY graph",
+            g.name
+        )));
+    }
+    let data = otto_plot::distill::distill(g, table)?;
+    let all = sets_of(&data);
     let sets = if wanted.is_empty() {
         all
     } else {
@@ -61,9 +82,8 @@ fn chosen<'a>(project: &'a Project, graph_id: &str, wanted: &[String]) -> Result
     if sets.is_empty() {
         return Err(EngineError::Invalid(format!("\"{}\" has no data sets to analyse", g.name)));
     }
-    let data = otto_plot::distill::distill(g, table)?;
     let range = otto_plot::draw::x_axis_range(&data, g, &otto_plot::Theme::default());
-    Ok((sets, g, table, range))
+    Ok((sets, g, table, range, data))
 }
 
 /// One results table with a column per data set (Prism's layout for XY analyses).
@@ -115,10 +135,19 @@ fn distinct(v: &[f64]) -> usize {
 /// Runs one request per data set. A data set R can't analyse gets its message instead of
 /// results; when none can be analysed the first message is the error.
 fn per_set<T: serde::de::DeserializeOwned>(sets: &[DataSet], req: impl Fn(&DataSet) -> Request) -> Result<(Vec<Result<T, String>>, String), EngineError> {
+    per_set_with::<T, ()>(sets, &vec![(); sets.len()], |s, _| req(s))
+}
+
+/// `per_set` with one more thing per data set to put in its request (its unknowns).
+fn per_set_with<T: serde::de::DeserializeOwned, U>(
+    sets: &[DataSet],
+    extra: &[U],
+    req: impl Fn(&DataSet, &U) -> Request,
+) -> Result<(Vec<Result<T, String>>, String), EngineError> {
     let mut out = Vec::new();
     let mut engine = String::new();
-    for s in sets {
-        match r_call::<T>(&req(s)) {
+    for (s, u) in sets.iter().zip(extra) {
+        match r_call::<T>(&req(s, u)) {
             Ok((v, e)) => {
                 engine = e;
                 out.push(Ok(v));
@@ -150,16 +179,34 @@ fn failures<T>(c: &mut Columns, res: &[Result<T, String>]) {
 // ---------------------------------------------------------------------------
 
 pub fn curve_fit(project: &Project, spec: &FitSpec) -> Result<Report, EngineError> {
-    let (sets, graph, table, range) = chosen(project, &spec.graph_id, &spec.data_sets)?;
+    let (sets, graph, table, range, data) = chosen(project, &spec.graph_id, &spec.data_sets)?;
     let f = fmt(&spec.output);
     let params = spec.model.params();
     let fixed: serde_json::Map<String, serde_json::Value> =
         spec.fixed.iter().filter(|p| params.contains(&p.name.as_str())).map(|p| (p.name.clone(), json!(p.value))).collect();
-    let (res, engine) = per_set::<rr::CurveFit>(&sets, |s| {
+    // Unknowns: rows of the table with a Y but no X, each belonging to the data set a
+    // plotted row with its Group value would. `distill` keeps them out of the fit.
+    let unknowns: Vec<Vec<(usize, f64)>> = sets
+        .iter()
+        .map(|s| {
+            if !spec.interpolate.unknowns {
+                return Vec::new();
+            }
+            let Some(si) = data.sets.iter().position(|l| *l == s.label) else { return Vec::new() };
+            data.unknowns.iter().filter(|p| p.set == si).map(|p| (p.row, p.y)).collect()
+        })
+        .collect();
+    let (res, engine) = per_set_with::<rr::CurveFit, _>(&sets, &unknowns, |s, u| {
         Request::new(
             "curve_fit",
             json!({ "x": s.x, "y": s.values }),
-            json!({ "model": spec.model.id(), "fixed": fixed, "confidence": spec.confidence, "xrange": range.map(|(a, b)| vec![a, b]) }),
+            json!({
+                "model": spec.model.id(),
+                "fixed": fixed,
+                "confidence": spec.confidence,
+                "xrange": range.map(|(a, b)| vec![a, b]),
+                "interpolate": u.iter().map(|(_, y)| *y).collect::<Vec<f64>>(),
+            }),
         )
     })?;
 
@@ -215,20 +262,102 @@ pub fn curve_fit(project: &Project, spec: &FitSpec) -> Result<Report, EngineErro
     c.row("# Y values analyzed", each(&res, |r| r.n.to_string()));
     failures(&mut c, &res);
 
-    let info = vec![
+    let mut info = vec![
         crate::column_tests::r("Table analyzed", format!("{} (data sets of graph \"{}\")", table.name, graph.name)),
         crate::column_tests::r("Model", spec.model.label()),
         crate::column_tests::r("Equation", spec.model.equation()),
         crate::column_tests::r("Fitting method", "Least squares (Levenberg-Marquardt, minpack.lm)"),
     ];
+    if spec.interpolate.unknowns {
+        info.push(crate::column_tests::r(
+            "Unknowns",
+            format!(
+                "{} row(s) with a Y value but no X; their X is read off the fitted curve, with the interval in which its {} band reaches that Y",
+                unknowns.iter().map(Vec::len).sum::<usize>(),
+                conf_label(spec.confidence),
+            ),
+        ));
+    }
     let curves = if spec.graph.show { fitted_curves(&sets, &res, |r| &r.curve) } else { Vec::new() };
+    let mut sections = vec![crate::column_tests::kv("Nonlinear fit", info), c.section("Table of results")];
+    sections.extend(interpolated_section(table, graph, &sets, &unknowns, &res, spec.confidence, &f));
     Ok(Report {
         title: format!("Nonlinear regression: {}", spec.model.label()),
-        sections: vec![crate::column_tests::kv("Nonlinear fit", info), c.section("Table of results")],
+        sections,
         brackets: Vec::new(),
         curves,
         engine,
     })
+}
+
+/// The unknowns read off the curve: one row each, the row as it stands in the analysed
+/// table but with the X column filled in from the fit, then the interval and whatever is
+/// odd about the value. Laid out this way the block can be copied straight into a new data
+/// table and plotted.
+fn interpolated_section(
+    table: &DataTable,
+    graph: &GraphSpec,
+    sets: &[DataSet],
+    unknowns: &[Vec<(usize, f64)>],
+    res: &[Result<rr::CurveFit, String>],
+    confidence: f64,
+    f: &Fmt,
+) -> Option<Section> {
+    if unknowns.iter().all(Vec::is_empty) {
+        return None;
+    }
+    let xcol = graph.x.first().and_then(|n| table.column_index(n));
+    let conf = conf_label(confidence);
+    let many = sets.len() > 1;
+    let notes = res.iter().flatten().flat_map(|r| r.interpolated.iter()).any(|i| i.note.is_some());
+
+    let mut headers: Vec<String> = table.columns.iter().map(|c| c.name.clone()).collect();
+    if xcol.is_none() {
+        headers.push(graph.x.first().cloned().unwrap_or_else(|| "X".to_string()));
+    }
+    if many {
+        headers.push("Data set".to_string());
+    }
+    headers.push(format!("X lower {conf}"));
+    headers.push(format!("X upper {conf}"));
+    if notes {
+        headers.push("Note".to_string());
+    }
+
+    let mut rows = Vec::new();
+    for ((set, u), r) in sets.iter().zip(unknowns).zip(res) {
+        for (n, &(row, _)) in u.iter().enumerate() {
+            // A data set R could not fit has no interpolated values; its unknowns are
+            // still listed, with empty cells, so no row of the table quietly disappears.
+            let got = r.as_ref().ok().and_then(|r| r.interpolated.get(n));
+            let x = got.map(|i| i.x).unwrap_or(f64::NAN);
+            let (lo, hi) = got.map(rr::Interpolated::bounds).unwrap_or((f64::NAN, f64::NAN));
+            let mut cells: Vec<String> = table
+                .columns
+                .iter()
+                .enumerate()
+                .map(|(ci, col)| if Some(ci) == xcol { num_cell(x, f) } else { col.display(row) })
+                .collect();
+            if xcol.is_none() {
+                cells.push(num_cell(x, f));
+            }
+            if many {
+                cells.push(set.label.clone());
+            }
+            cells.push(num_cell(lo, f));
+            cells.push(num_cell(hi, f));
+            if notes {
+                cells.push(got.and_then(|i| i.note.clone()).unwrap_or_default());
+            }
+            rows.push(cells);
+        }
+    }
+    Some(Section { title: format!("Interpolated unknowns ({conf} CI)"), table: TextTable { headers, rows } })
+}
+
+/// A number for a cell of that table: blank rather than "NaN" when there is none.
+fn num_cell(v: f64, f: &Fmt) -> String {
+    if v.is_finite() { f.n(v) } else { String::new() }
 }
 
 fn fitted_curves<T>(sets: &[DataSet], res: &[Result<T, String>], curve: impl Fn(&T) -> &rr::Curve) -> Vec<Curve> {
@@ -244,7 +373,7 @@ fn fitted_curves<T>(sets: &[DataSet], res: &[Result<T, String>], curve: impl Fn(
 // ---------------------------------------------------------------------------
 
 pub fn linear_regression(project: &Project, spec: &LinRegSpec) -> Result<Report, EngineError> {
-    let (sets, graph, table, range) = chosen(project, &spec.graph_id, &spec.data_sets)?;
+    let (sets, graph, table, range, ..) = chosen(project, &spec.graph_id, &spec.data_sets)?;
     let f = fmt(&spec.output);
     let (res, engine) = per_set::<rr::LinearRegression>(&sets, |s| {
         Request::new(
@@ -301,7 +430,7 @@ pub fn linear_regression(project: &Project, spec: &LinRegSpec) -> Result<Report,
 // ---------------------------------------------------------------------------
 
 pub fn correlation(project: &Project, spec: &CorrelationSpec) -> Result<Report, EngineError> {
-    let (sets, graph, table, _) = chosen(project, &spec.graph_id, &spec.data_sets)?;
+    let (sets, graph, table, ..) = chosen(project, &spec.graph_id, &spec.data_sets)?;
     let f = fmt(&spec.output);
     let method = match spec.method {
         CorrMethod::Pearson => "pearson",
@@ -347,7 +476,7 @@ pub fn correlation(project: &Project, spec: &CorrelationSpec) -> Result<Report, 
 // ---------------------------------------------------------------------------
 
 pub fn area_under_curve(project: &Project, spec: &AucSpec) -> Result<Report, EngineError> {
-    let (sets, graph, table, _) = chosen(project, &spec.graph_id, &spec.data_sets)?;
+    let (sets, graph, table, ..) = chosen(project, &spec.graph_id, &spec.data_sets)?;
     let f = fmt(&spec.output);
     let (res, engine) = per_set::<rr::Auc>(&sets, |s| {
         Request::new(

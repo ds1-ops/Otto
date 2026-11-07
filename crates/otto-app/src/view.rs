@@ -806,7 +806,19 @@ fn results<'a>(app: &'a App, id: &str) -> El<'a> {
 /// One results table: key/value sheets (Prism's "Table of results") or a grid.
 fn section_view<'a>(section: otto_engine::results::Section) -> El<'a> {
     let t = &section.table;
-    let title = text(section.title).size(14).color(style::ACCENT);
+    // Tab separated, which is what "New data table from the clipboard" reads.
+    let tsv = std::iter::once(&t.headers)
+        .filter(|h| h.iter().any(|c| !c.is_empty()))
+        .chain(t.rows.iter())
+        .map(|r| r.iter().map(|c| c.trim()).collect::<Vec<_>>().join("\t"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let title = row![
+        text(section.title).size(14).color(style::ACCENT),
+        button(text("Copy").size(11.5)).padding([1, 6]).style(style::link).on_press(Message::CopyText(tsv)),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
     if t.headers.iter().all(|h| h.is_empty()) {
         let key_w = t.rows.iter().map(|r| r.first().map_or(0, |s| s.chars().count())).max().unwrap_or(10) as f32 * 7.0 + 24.0;
         let mut list = Column::new();

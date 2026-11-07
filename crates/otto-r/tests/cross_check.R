@@ -94,6 +94,29 @@ if (requireNamespace("drc", quietly = TRUE)) {
   check("4PL on ryegrass vs. nls: standard errors", s[c("HillSlope", "Bottom", "Top", "IC50")], summary(ref)$coefficients[, "Std. Error"], 1e-4)
   ed <- drc::ED(fit, 50, interval = "delta", display = FALSE)
   cat("     drc ED50 = ", signif(ed[1], 6), " (published for ryegrass: 3.058)\n", sep = "")
+
+  # Interpolating unknowns: the X of a given Y, read off the same curve. The reference is
+  # the closed-form inverse of drc's LL.4 at drc's own coefficients,
+  #   x = e * ((d - c) / (y - c) - 1)^(1 / b),
+  # so this checks the root finder rather than the model. The half-maximal response must
+  # come back as the IC50 (drc's ED50).
+  mid <- (p[["Bottom"]] + p[["Top"]]) / 2
+  ys <- c(mid, 0.3 * p[["Top"]], 0.8 * p[["Top"]])
+  res <- op_curve_fit(list(x = ryegrass$conc, y = ryegrass$rootl), list(model = "inhibitor_conc", confidence = 0.95, interpolate = ys))
+  inv <- function(y) co["e:(Intercept)"] * ((co["d:(Intercept)"] - co["c:(Intercept)"]) / (y - co["c:(Intercept)"]) - 1)^(1 / co["b:(Intercept)"])
+  check("interpolated X vs. the inverse of drc's LL.4", field(res$interpolated, "x"), vapply(ys, inv, 0), 1e-4)
+  check("interpolated X of the half-maximal response = ED50", res$interpolated[[1]]$x, co["e:(Intercept)"], 1e-4)
+  # Otto's interval comes from inverting the curve's confidence band, drc's from the delta
+  # method on the ED estimate: the same question by two methods, so they are shown side by
+  # side rather than checked against each other.
+  ci <- res$interpolated[[1]]$ci
+  cat("     interpolated ED50 95% CI (band) = ", signif(ci[1], 6), " to ", signif(ci[2], 6),
+      "; drc delta = ", signif(ed[1] - 1.96 * ed[2], 6), " to ", signif(ed[1] + 1.96 * ed[2], 6), "\n", sep = "")
+  check("interpolated ED50 interval brackets the estimate", ci[1] < res$interpolated[[1]]$x && res$interpolated[[1]]$x < ci[2], TRUE, 0)
+  # A response the curve never reaches has no X, and says why.
+  res <- op_curve_fit(list(x = ryegrass$conc, y = ryegrass$rootl), list(model = "inhibitor_conc", interpolate = c(p[["Top"]] * 2)))
+  check("a response above the curve has no X", is.na(res$interpolated[[1]]$x), TRUE, 0)
+  cat("     note: ", res$interpolated[[1]]$note, "\n", sep = "")
 } else {
   cat("skip drc: not installed\n")
 }

@@ -249,6 +249,9 @@ pub fn analysis_panel<'a>(app: &'a App, id: &str) -> El<'a> {
                 info = info.push(caption(format!("Constraints: {}", c.join(", "))));
             }
             info = info.push(caption(format!("Data sets: {}", if f.data_sets.is_empty() { "all".to_string() } else { f.data_sets.join(", ") })));
+            if f.interpolate.unknowns {
+                info = info.push(caption("Interpolating unknowns (rows with a Y but no X)"));
+            }
             content = content.push(info);
             content = content.push(setup_buttons(app, a));
             content = content.push(graph_link(&f.graph_id));

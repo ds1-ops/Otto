@@ -102,6 +102,7 @@ pub struct StaleState {
 pub enum Tab {
     Model,
     Constraints,
+    Interpolate,
     Design,
     RepeatedMeasures,
     Comparisons,
@@ -577,6 +578,8 @@ pub enum Change {
     Fix(String, bool),
     FixValue(String, String),
     ShowCurve(bool),
+    /// Curve fit: read the X of every row with a Y but no X off the curve.
+    Interpolate(bool),
     CorrMethod(CorrMethod),
     Interaction(bool),
     TwoWayCompare(TwoWayCompare),
@@ -1391,6 +1394,7 @@ fn apply_change(p: &mut ParamsState, c: Change) {
             }
             Change::Confidence(v) => s.confidence = v as f64 / 100.0,
             Change::ShowCurve(v) => s.graph.show = v,
+            Change::Interpolate(v) => s.interpolate.unknowns = v,
             Change::Digits(v) => s.output.digits = v,
             Change::PStyle(v) => s.output.p_style = v,
             _ => {}
@@ -2320,7 +2324,11 @@ fn model_picture<'a>(m: FitModel, selected: bool) -> El<'a> {
 }
 
 fn fit_view<'a>(app: &'a App, p: &'a ParamsState, s: &'a FitSpec) -> El<'a> {
-    let tab_bar = tabs(p.tab, &[(Tab::Model, "Model", true), (Tab::Constraints, "Constraints", true), (Tab::Options, "Options", true)]);
+    let tab_bar = tabs(
+        p.tab,
+        &[(Tab::Model, "Model", true), (Tab::Constraints, "Constraints", true), (Tab::Interpolate, "Interpolate", true), (Tab::Options, "Options", true)],
+    );
+    let unknowns = app.unknown_rows(&s.graph_id);
     let graph_name = app.engine.project.graph(&s.graph_id).map(|g| g.name.clone()).unwrap_or_default();
     let quick = app.engine.project.graph(&s.graph_id).is_some_and(|g| !g.is_final());
     let content: El = match p.tab {
@@ -2352,6 +2360,36 @@ fn fit_view<'a>(app: &'a App, p: &'a ParamsState, s: &'a FitSpec) -> El<'a> {
                 );
             }
             col.into()
+        }
+        Tab::Interpolate => {
+            let found: El = match unknowns {
+                0 => caption(
+                    "No row of this table has a Y value without an X. Leave the X cell of an unknown empty and its Y value filled in: \
+                     such a row is not plotted and does not enter the fit.",
+                )
+                .size(12.5)
+                .into(),
+                1 => caption("1 row of this table has a Y value but no X.").size(12.5).into(),
+                n => caption(format!("{n} rows of this table have a Y value but no X.")).size(12.5).into(),
+            };
+            column![
+                heading("Unknowns"),
+                caption("A standard curve: fit the standards, then read the concentration of each unknown off the curve.").size(12.5),
+                found,
+                checkbox(s.interpolate.unknowns)
+                    .label("Interpolate the X of every row with a Y value but no X")
+                    .size(15)
+                    .text_size(13)
+                    .on_toggle(|v| msg(Change::Interpolate(v))),
+                caption(
+                    "Results come as one row per unknown, carrying that row's own columns with the X filled in, so the block can be copied \
+                     straight into a new data table. Each X comes with the interval in which the curve's confidence band reaches its Y; a Y the \
+                     curve never reaches, or reaches more than once (a bell-shaped curve), is reported without a value."
+                )
+                .size(12),
+            ]
+            .spacing(8)
+            .into()
         }
         Tab::Options => column![
             heading("Confidence intervals"),
@@ -2421,6 +2459,9 @@ fn fit_view<'a>(app: &'a App, p: &'a ParamsState, s: &'a FitSpec) -> El<'a> {
         perform.push_str(&format!("\n   - Constraints: {}.", constraints.join(", ")));
     }
     perform.push_str("\n   - Least squares in R (minpack.lm), one fit per data set.");
+    if s.interpolate.unknowns {
+        perform.push_str(&format!("\n   - Interpolate {unknowns} unknown(s): rows with a Y value but no X, their X read off the curve."));
+    }
     let note: El = if quick {
         caption(format!("OK makes a final graph from \"{graph_name}\" (on a locked copy of its data) with the fitted curves.")).size(12).into()
     } else {
@@ -2689,7 +2730,7 @@ fn anova_view<'a>(app: &'a App, p: &'a ParamsState, s: &'a AnovaSpec) -> El<'a> 
     let labeled: Vec<String> = s.data_sets.iter().enumerate().map(|(i, l)| format!("{}: {l}", letter(i))).collect();
     let content: El = match p.tab {
         Tab::Residuals => residuals_tab(&s.normality, s.distribution == Distribution::Nonparametric, "the residuals of the ANOVA"),
-        Tab::Design | Tab::Model | Tab::Constraints => {
+        Tab::Design | Tab::Model | Tab::Constraints | Tab::Interpolate => {
             let sd: El = match (matched, s.distribution) {
                 (_, Distribution::Nonparametric) => space().into(),
                 (false, _) => column![

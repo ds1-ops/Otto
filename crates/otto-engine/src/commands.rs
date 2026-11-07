@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use otto_core::analysis::{
     AnovaSpec, AucSpec, Comparisons, ContingencySpec, CorrMethod, CorrelationSpec, Correction, CurveDisplay, DiffDirection, Distribution, ExtraResults,
     FitModel,
-    FitSpec, FixedParam, GraphAnnotation, LinRegSpec, Matching, NormalityTests, OutputFormat, Pairing, SurvivalSpec, TTestSpec, TwoWayCompare,
+    FitSpec, FixedParam, GraphAnnotation, Interpolate, LinRegSpec, Matching, NormalityTests, OutputFormat, Pairing, SurvivalSpec, TTestSpec, TwoWayCompare,
     TwoWaySpec,
 };
 use otto_core::analysis::{NormalitySpec, OutlierMethod, OutlierSpec};
@@ -1208,6 +1208,9 @@ pub struct EditFitArgs {
     pub output: Option<OutputFormat>,
     #[serde(default)]
     pub graph: Option<CurveDisplay>,
+    /// Unknowns to read off the fitted curve (rows with a Y but no X).
+    #[serde(default)]
+    pub interpolate: Option<Interpolate>,
 }
 
 impl EditFitArgs {
@@ -1237,6 +1240,9 @@ impl EditFitArgs {
         if let Some(v) = self.graph {
             s.graph = v;
         }
+        if let Some(v) = self.interpolate {
+            s.interpolate = v;
+        }
     }
 
     /// An edit that sets every field to `s` (used by the parameters dialog).
@@ -1250,6 +1256,7 @@ impl EditFitArgs {
             confidence: Some(s.confidence),
             output: Some(s.output),
             graph: Some(s.graph),
+            interpolate: Some(s.interpolate),
         }
     }
 }
@@ -1758,7 +1765,7 @@ commands! {
     AnalysisEditTTest = "analysis_edit_t_test" (EditTTestArgs) [true, false];
     /// Change the parameters of an existing one-way ANOVA.
     AnalysisEditOneWayAnova = "analysis_edit_one_way_anova" (EditAnovaArgs) [true, false];
-    /// Fit a curve (nonlinear regression) to each data set of an XY graph, like Prism: lines, dose-response stimulation / inhibition (1PL, 2PL, 3PL, 4PL, 5PL; log or concentration X), exponential decay / association / growth, saturation binding, Michaelis-Menten, Gaussian. Parameters can be constrained to constants (fixed, e.g. Bottom = 0). Reports best-fit values with SE and confidence intervals (EC50/IC50, half-life...), R squared and Sy.x; the curves are drawn on the graph. On a quick graph this first makes its final graph. Computed by R (minpack.lm).
+    /// Fit a curve (nonlinear regression) to each data set of an XY graph, like Prism: lines, dose-response stimulation / inhibition (1PL, 2PL, 3PL, 4PL, 5PL; log or concentration X), exponential decay / association / growth, saturation binding, Michaelis-Menten, Gaussian. Parameters can be constrained to constants (fixed, e.g. Bottom = 0). Reports best-fit values with SE and confidence intervals (EC50/IC50, half-life...), R squared and Sy.x; the curves are drawn on the graph. With `interpolate: {"unknowns": true}` it also reads unknowns off the curve: every row of the table that has a Y value but no X (those rows are not plotted and do not enter the fit) gets its X interpolated, with the interval in which the curve's confidence band reaches that Y -- the standard-curve workflow. On a quick graph this first makes its final graph. Computed by R (minpack.lm).
     AnalysisCreateCurveFit = "analysis_create_curve_fit" (FitArgs) [true, false];
     /// Change an existing curve fit (model, constraints, data sets, confidence, whether the curve is drawn).
     AnalysisEditCurveFit = "analysis_edit_curve_fit" (EditFitArgs) [true, false];

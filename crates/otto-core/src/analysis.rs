@@ -770,6 +770,16 @@ impl Default for CurveDisplay {
     }
 }
 
+/// Reading unknowns off a fitted curve: the standard-curve workflow. A row of the analysed
+/// table that has a Y value but no X is an unknown -- it is not plotted and does not enter
+/// the fit -- and its X is read off the fitted curve.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Interpolate {
+    /// Interpolate the X of every row that has a Y value but no X.
+    #[serde(default)]
+    pub unknowns: bool,
+}
+
 /// Nonlinear regression (curve fit) of the data sets of an XY graph.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct FitSpec {
@@ -791,6 +801,9 @@ pub struct FitSpec {
     pub output: OutputFormat,
     #[serde(default)]
     pub graph: CurveDisplay,
+    /// Unknowns to read off the fitted curve (rows with a Y but no X).
+    #[serde(default)]
+    pub interpolate: Interpolate,
 }
 
 impl FitSpec {
@@ -803,6 +816,7 @@ impl FitSpec {
             confidence: 0.95,
             output: OutputFormat::default(),
             graph: CurveDisplay::default(),
+            interpolate: Interpolate::default(),
         }
     }
 }
