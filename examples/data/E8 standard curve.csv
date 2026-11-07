@@ -1,0 +1,29 @@
+Sample,IL-6 (pg/mL),Replicate,OD 450
+Standard,0,1,0.047
+Standard,0,2,0.044
+Standard,7.8,1,0.172
+Standard,7.8,2,0.179
+Standard,15.6,1,0.315
+Standard,15.6,2,0.312
+Standard,31.3,1,0.546
+Standard,31.3,2,0.563
+Standard,62.5,1,0.917
+Standard,62.5,2,0.934
+Standard,125,1,1.46
+Standard,125,2,1.462
+Standard,250,1,1.961
+Standard,250,2,1.938
+Standard,500,1,2.35
+Standard,500,2,2.301
+Serum 01,,1,0.353
+Serum 01,,2,0.361
+Serum 02,,1,1.159
+Serum 02,,2,1.166
+Serum 03,,1,1.902
+Serum 03,,2,1.942
+Serum 04,,1,0.082
+Serum 04,,2,0.072
+Serum 05,,1,2.219
+Serum 05,,2,2.249
+Serum 06,,1,2.915
+Serum 06,,2,2.938
