@@ -457,7 +457,7 @@ impl Engine {
                 let name = long.name.clone();
                 self.project.tables[ti] = long;
                 Ok(Outcome::msg(format!(
-                    "Turned \"{name}\" long: {was_rows} rows x {was_cols} columns became {rows} rows x {cols} columns,                      with the melted column names in \"{}\" and their values in \"{}\"",
+                    "Turned \"{name}\" long: {was_rows} rows x {was_cols} columns became {rows} rows x {cols} columns, with the melted column names in \"{}\" and their values in \"{}\"",
                     a.unpivot.name_column(),
                     a.unpivot.value_column()
                 )))

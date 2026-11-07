@@ -53,7 +53,7 @@ pub async fn serve_http<B: Backend + Clone>(backend: B, port: u16, advertise: bo
         Ok(l) => l,
         Err(e) if port == 0 => return Err(anyhow::Error::new(e).context("binding the MCP port")),
         Err(_) => anyhow::bail!(
-            "another Otto window on this computer is already serving Claude MCP (port {port}).              Claude talks to that window; close it, or switch its \"Claude MCP\" off, and switch this one on again."
+            "another Otto window on this computer is already serving Claude MCP (port {port}). Claude talks to that window; close it, or switch its \"Claude MCP\" off, and switch this one on again."
         ),
     };
     let addr = listener.local_addr()?;

@@ -1144,7 +1144,7 @@ fn axes_section<'a>(app: &'a App, spec: &'a GraphSpec) -> El<'a> {
     if let Some(n) = app.hidden_by_log(&spec.id).filter(|&n| n > 0) {
         let values = if n == 1 { "value is".to_string() } else { format!("{n} values are") };
         col = col.push(crate::view::note(format!(
-            "{values} not on the graph: a log axis cannot show zero or a negative number.              Plot on a linear axis, or add a computed column such as log10(x + 1) and plot that."
+            "{values} not on the graph: a log axis cannot show zero or a negative number. Plot on a linear axis, or add a computed column such as log10(x + 1) and plot that."
         )));
     }
     if spec.kind.is_xy() {
