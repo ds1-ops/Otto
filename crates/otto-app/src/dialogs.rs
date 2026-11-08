@@ -254,28 +254,51 @@ fn import_view(s: &ImportState) -> El<'_> {
     .style(if melted { style::secondary } else { style::primary })
     .on_press_maybe((melted || picked > 1).then(|| Message::Dialog(DialogMsg::ImportUnpivot(!melted))));
 
-    // The preview is always the file as it reads: the names, the types, the ticks and the
-    // row roles are the file's, and they stay the user's to set after a melt. What the
-    // melt produces is said by the counts line rather than drawn.
+    // The preview is the table as it will be imported: the file as it reads, or the long
+    // table once the columns are melted. The settings belong to the file either way, so
+    // every column and every row of the preview says which of the file's it came from,
+    // and the controls stay on the melted table by going through that.
     let p = &s.preview;
-    let shown = p;
+    let shown = s.melted.as_ref().unwrap_or(p);
+    let taken = p.include.iter().filter(|&&on| on).count();
+    let kept = match &s.options.unpivot {
+        Some(u) => p.names.iter().zip(&p.include).filter(|(n, &on)| on && u.keep.contains(n)).count(),
+        None => 0,
+    };
+    let melt_len = taken.saturating_sub(kept);
     let summary = match &s.error {
         Some(_) => String::new(),
         None => {
-            let taken = p.include.iter().filter(|&&on| on).count();
             let base = format!("{taken} columns of {}, {} data rows", p.names.len(), p.data_rows);
-            // The grid below shows the file as it reads; melting changes the shape, so
-            // the summary says what will actually come out.
             match &s.options.unpivot {
-                Some(u) => {
-                    let kept = p.names.iter().zip(&p.include).filter(|(n, &on)| on && u.keep.contains(n)).count();
-                    let melt = taken.saturating_sub(kept);
-                    format!("{base} → {} rows × {} columns once melted", p.data_rows * melt, kept + 2)
-                }
+                Some(_) => format!("{base} → {} rows × {} columns once melted", p.data_rows * melt_len, kept + 2),
                 None => format!("{base} imported"),
             }
         }
     };
+
+    // A melted column that was kept is still one of the file's, by name; Condition and
+    // Value are made by the melt and belong to no column of the file.
+    let source: Vec<Option<usize>> = match (&s.options.unpivot, &s.melted) {
+        (Some(u), Some(m)) => m
+            .names
+            .iter()
+            .map(|n| if u.keep.iter().any(|k| k == n) { p.names.iter().position(|x| x == n) } else { None })
+            .collect(),
+        _ => (0..shown.names.len()).map(Some).collect(),
+    };
+    // The melt walks the file row by row, laying down one row per melted column, so a
+    // block of `melt_len` rows all came from the same row of the file. Skipping one of
+    // them skips the file row, and with it the whole block.
+    let row_source: Vec<Option<usize>> = match &s.melted {
+        Some(m) if melt_len > 0 => {
+            let data: Vec<usize> = p.rows.iter().enumerate().filter(|(_, (role, _))| *role == RowRole::Data).map(|(i, _)| i).collect();
+            (0..m.rows.len()).map(|i| data.get(i / melt_len).copied()).collect()
+        }
+        Some(m) => vec![None; m.rows.len()],
+        None => (0..p.rows.len()).map(Some).collect(),
+    };
+    let melted_view = s.melted.is_some();
 
     // Every column is one fixed-width strip: the name it would get, the type, whether to
     // import it, then its cells. Rows are labelled on the left with what each one is.
@@ -291,20 +314,25 @@ fn import_view(s: &ImportState) -> El<'_> {
         .chain(ColumnType::ALL.iter().map(|&k| Choice { value: Some(k), label: k.label().into() }))
         .collect();
 
-    let roles = Column::with_children(p.rows.iter().enumerate().map(|(i, (role, _))| {
+    let roles = Column::with_children(shown.rows.iter().enumerate().map(|(i, (role, _))| {
         let options: Vec<Choice<RowRole>> = RowRole::ALL.iter().map(|&r| Choice { value: r, label: r.label().into() }).collect();
-        let current = Choice { value: *role, label: role.label().into() };
-        container(
-            pick_list(options, Some(current), move |c: Choice<RowRole>| Message::Dialog(DialogMsg::ImportRole(i, c.value)))
-                .text_size(11.5)
-                .padding([2, 6])
-                .width(ROLE),
-        )
-        .height(ROW_H)
-        .align_y(Alignment::Center)
-        .padding([0, 2])
-        .style(style::row_header)
-        .into()
+        // On the melted table the row says what the file row it came from is, so the
+        // block it belongs to reads the same all the way down.
+        let from = row_source[i];
+        let role = from.map_or(*role, |f| p.rows[f].0);
+        let current = Choice { value: role, label: role.label().into() };
+        let pick = pick_list(options, Some(current), move |c: Choice<RowRole>| {
+            Message::Dialog(DialogMsg::ImportRole(from.unwrap_or(0), c.value))
+        })
+        .text_size(11.5)
+        .padding([2, 6])
+        .width(ROLE);
+        container(if from.is_some() { El::from(pick) } else { container(caption(role.label()).size(11)).padding([2, 8]).width(ROLE).into() })
+            .height(ROW_H)
+            .align_y(Alignment::Center)
+            .padding([0, 2])
+            .style(style::row_header)
+            .into()
     }));
     let head_label = |s: &'static str, h: f32| -> El<'static> {
         container(caption(s).size(11)).height(h).width(ROLE).padding([0, 4]).align_y(Alignment::Center).into()
@@ -316,12 +344,16 @@ fn import_view(s: &ImportState) -> El<'_> {
     // data scrolls under it, so the two are built as separate rows of the same width
     // rather than as one strip per column.
     let heads = row(shown.names.iter().enumerate().map(|(c, name)| {
-        let included = shown.include[c];
-        let chosen = s.options.column(c).kind;
+        // Condition and Value have no column of the file behind them: their type is the
+        // one the melt gave them and they are not the user's to leave out, so they read
+        // as a type and a tick that cannot be changed.
+        let from = source[c];
+        let included = from.map_or(true, |f| p.include[f]);
+        let chosen = from.and_then(|f| s.options.column(f).kind);
         let current = Choice { value: chosen, label: chosen.map_or("Detect".to_string(), |k| k.label().to_string()) };
         // A column picked to be melted is shaded the way a selected column is in the data
         // table, so what Unpivot will do is visible in the preview itself.
-        let is_picked = s.picked.contains(&c);
+        let is_picked = !melted_view && s.picked.contains(&c);
         let head = container(text(elide(name, 20)).size(12).wrapping(no_wrap))
             .padding([4, 6])
             .width(CELL)
@@ -329,31 +361,44 @@ fn import_view(s: &ImportState) -> El<'_> {
             .align_y(Alignment::Center)
             .clip(true)
             .style(style::header_cell(is_picked));
-        let kind_row = container(
-            pick_list(kinds.clone(), Some(current), move |k: Choice<Option<ColumnType>>| Message::Dialog(DialogMsg::ImportColumnKind(c, k.value)))
-                .text_size(11.5)
-                .padding([2, 6])
-                .width(CELL),
-        )
-        .height(TYPE_H);
-        let include_row = container(checkbox(included).size(14).on_toggle(move |on| Message::Dialog(DialogMsg::ImportColumnInclude(c, on))))
-            .height(PICK_H)
+        // Which columns melt is picked on the file; the melted table has nothing to pick.
+        let head: El = match melted_view {
+            true => head.into(),
+            false => mouse_area(head).on_press(Message::Dialog(DialogMsg::ImportToggleColumn(c))).into(),
+        };
+        let kind: El = match from {
+            Some(f) => pick_list(kinds.clone(), Some(current), move |k: Choice<Option<ColumnType>>| {
+                Message::Dialog(DialogMsg::ImportColumnKind(f, k.value))
+            })
+            .text_size(11.5)
+            .padding([2, 6])
             .width(CELL)
-            .padding([0, 6]);
-        column![mouse_area(head).on_press(Message::Dialog(DialogMsg::ImportToggleColumn(c))), kind_row, include_row]
-            .spacing(2)
-            .into()
+            .into(),
+            None => container(caption(shown.kinds[c].label()).size(11.5)).padding([2, 8]).width(CELL).into(),
+        };
+        let tick: El = match from {
+            Some(f) => checkbox(included).size(14).on_toggle(move |on| Message::Dialog(DialogMsg::ImportColumnInclude(f, on))).into(),
+            None => checkbox(true).size(14).into(),
+        };
+        column![
+            head,
+            container(kind).height(TYPE_H),
+            container(tick).height(PICK_H).width(CELL).padding([0, 6]),
+        ]
+        .spacing(2)
+        .into()
     }))
     .spacing(0);
 
     let cells = row(shown.names.iter().enumerate().map(|(c, _)| {
-        let included = shown.include[c];
-        let is_picked = s.picked.contains(&c);
+        let included = source[c].map_or(true, |f| p.include[f]);
+        let is_picked = !melted_view && s.picked.contains(&c);
         Column::with_children(shown.rows.iter().enumerate().map(|(i, (role, row_cells))| {
             let value = row_cells.get(c).cloned().unwrap_or_default();
-            let skipped = *role == RowRole::Skip;
+            let role = row_source[i].map_or(*role, |f| p.rows[f].0);
+            let skipped = role == RowRole::Skip;
             let faded = !included || skipped;
-            let is_name = *role == RowRole::Name;
+            let is_name = role == RowRole::Name;
             container(text(value).size(11.5).wrapping(no_wrap).color(if faded { style::MUTED } else { style::TEXT }))
                 .padding([4, 6])
                 .width(CELL)
