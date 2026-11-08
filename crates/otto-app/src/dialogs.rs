@@ -236,34 +236,53 @@ fn import_view(s: &ImportState) -> El<'_> {
     // are measurements is said by clicking their names in the preview, so the question is
     // asked where the columns are instead of as one tick per column over here.
     let melted = s.melted.is_some();
+    // The melt is made from the file as it reads, so the preview stays on the file while
+    // it holds: the names, types, ticks and row roles are still the ones to set, and the
+    // picked columns stay shaded. The long table it melts to is the other preview.
+    let long = melted && s.show_melted;
     let picked = s.picked.len();
-    settings = settings.push(
-        column![
-            button(
-                text(match (melted, picked) {
-                    (true, _) => "Undo unpivot".to_string(),
-                    (false, 0) => "Unpivot columns".to_string(),
-                    (false, 1) => "Unpivot 1 column".to_string(),
-                    (false, n) => format!("Unpivot {n} columns"),
-                })
-                .size(12.5),
-            )
-            .padding([5, 10])
-            .style(if melted { style::secondary } else { style::primary })
-            .on_press_maybe((melted || picked > 1).then(|| Message::Dialog(DialogMsg::ImportUnpivot(!melted)))),
-            caption(match (melted, picked) {
-                (true, _) => "The preview is the melted table. Undo it to go back to the file as it reads.",
-                (false, 1) => "One column is the shape the table is already in: pick the other measurement columns too.",
-                _ => "Click the names of the measurement columns below, then unpivot: they become one column of names (\"Condition\") and one of values (\"Value\"). Every other column identifies the row and repeats down each block.",
-            }),
-        ]
-        .spacing(6),
-    );
+    let mut unpivot = column![
+        button(
+            text(match (melted, picked) {
+                (true, _) => "Undo unpivot".to_string(),
+                (false, 0) => "Unpivot columns".to_string(),
+                (false, 1) => "Unpivot 1 column".to_string(),
+                (false, n) => format!("Unpivot {n} columns"),
+            })
+            .size(12.5),
+        )
+        .padding([5, 10])
+        .style(if melted { style::secondary } else { style::primary })
+        .on_press_maybe((melted || picked > 1).then(|| Message::Dialog(DialogMsg::ImportUnpivot(!melted)))),
+        caption(match (melted, picked) {
+            (true, _) =>
+                "The picked columns melt. Keep picking them, and setting types and rows, on the file as it reads, or look at the long table it comes out as.",
+            (false, 1) => "One column is the shape the table is already in: pick the other measurement columns too.",
+            _ => "Click the names of the measurement columns below, then unpivot: they become one column of names (\"Condition\") and one of values (\"Value\"). Every other column identifies the row and repeats down each block. Shift+click takes everything between two clicks.",
+        }),
+    ]
+    .spacing(6);
+    if melted {
+        let tab = |label: &'static str, on: bool, msg: DialogMsg| {
+            button(text(label).size(12))
+                .padding([4, 10])
+                .style(if on { style::primary } else { style::secondary })
+                .on_press_maybe((!on).then(|| Message::Dialog(msg)))
+        };
+        unpivot = unpivot.push(
+            column![
+                caption("Preview").size(12),
+                row![tab("File", !long, DialogMsg::ImportShowMelted(false)), tab("Melted", long, DialogMsg::ImportShowMelted(true))].spacing(6),
+            ]
+            .spacing(3),
+        );
+    }
+    settings = settings.push(unpivot);
 
     let p = &s.preview;
-    // The summary and the row note are about the file; the grid shows the melted table
-    // once there is one, since that is what will be imported.
-    let shown = s.melted.as_ref().unwrap_or(p);
+    // The summary and the row note are about the file; the grid shows the long table only
+    // when it is the preview asked for.
+    let shown = if long { s.melted.as_ref().unwrap_or(p) } else { p };
     let summary = match &s.error {
         Some(_) => String::new(),
         None => {
@@ -317,12 +336,12 @@ fn import_view(s: &ImportState) -> El<'_> {
     let labels = column![
         column![
             head_label("Column", HEAD_H),
-            head_label(if melted { "" } else { "Type" }, if melted { 0.0 } else { TYPE_H }),
-            head_label(if melted { "" } else { "Import" }, if melted { 0.0 } else { PICK_H }),
+            head_label(if long { "" } else { "Type" }, if long { 0.0 } else { TYPE_H }),
+            head_label(if long { "" } else { "Import" }, if long { 0.0 } else { PICK_H }),
         ]
         .spacing(2),
-        // The roles are the file's rows; the melted table has none to set.
-        if melted { El::from(space()) } else { roles.into() },
+        // The roles are the file's rows; the long table has none to set.
+        if long { El::from(space()) } else { roles.into() },
     ]
     .spacing(6)
     .width(ROLE);
@@ -334,7 +353,7 @@ fn import_view(s: &ImportState) -> El<'_> {
         let current = Choice { value: chosen, label: chosen.map_or("Detect".to_string(), |k| k.label().to_string()) };
         // A column picked to be melted is shaded the way a selected column is in the data
         // table, so what Unpivot will do is visible in the preview itself.
-        let is_picked = !melted && s.picked.contains(&c);
+        let is_picked = !long && s.picked.contains(&c);
         let cells = Column::with_children(shown.rows.iter().enumerate().map(|(i, (role, row_cells))| {
             let value = row_cells.get(c).cloned().unwrap_or_default();
             let skipped = *role == RowRole::Skip;
@@ -364,14 +383,14 @@ fn import_view(s: &ImportState) -> El<'_> {
             .align_y(Alignment::Center)
             .clip(true)
             .style(style::header_cell(is_picked));
-        let head: El = if melted {
+        let head: El = if long {
             head.into()
         } else {
             mouse_area(head).on_press(Message::Dialog(DialogMsg::ImportToggleColumn(c))).into()
         };
-        // The type and whether to import belong to the file's columns; the melted table's
+        // The type and whether to import belong to the file's columns; the long table's
         // two new columns are not the user's to set here.
-        let (kind_row, include_row): (El, El) = if melted {
+        let (kind_row, include_row): (El, El) = if long {
             (space().into(), space().into())
         } else {
             (
@@ -462,6 +481,11 @@ pub struct ImportState {
     /// Columns picked in the preview, by their place in the file. These are the ones
     /// Unpivot melts; every other column identifies the row and is kept.
     pub picked: Vec<usize>,
+    /// The column last clicked in the preview, so Shift+click can take everything between
+    /// it and the next click.
+    pub anchor: Option<usize>,
+    /// While the melt holds: show the long table instead of the file as it reads.
+    pub show_melted: bool,
     /// The melted preview, while the melt holds. `preview` stays the file as it reads, so
     /// undoing it needs nothing re-read.
     pub melted: Option<ImportPreview>,
@@ -502,6 +526,30 @@ impl ImportState {
         };
     }
 
+    /// The columns that identify the row: everything imported that is not picked to melt.
+    pub fn keep_names(&self) -> Vec<String> {
+        self.preview
+            .names
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| !self.picked.contains(i) && self.preview.include.get(*i).copied().unwrap_or(true))
+            .map(|(_, n)| n.clone())
+            .collect()
+    }
+
+    /// Keeps a melt that already holds in step with the picks and the ticks, so picking
+    /// another measurement column after unpivoting melts it too.
+    fn refresh_unpivot(&mut self) {
+        if self.options.unpivot.is_none() {
+            return;
+        }
+        let keep = self.keep_names();
+        if let Some(u) = &mut self.options.unpivot {
+            u.keep = keep;
+        }
+        self.repreview();
+    }
+
     pub fn new(path: std::path::PathBuf) -> Self {
         let sheets = otto_core::import::sheet_names(&path).unwrap_or_default();
         let mut st = ImportState {
@@ -514,6 +562,8 @@ impl ImportState {
             decimal_comma: false,
             error: None,
             picked: Vec::new(),
+            anchor: None,
+            show_melted: false,
             melted: None,
             unpivot_error: None,
         };
@@ -638,8 +688,11 @@ pub enum DialogMsg {
     ImportColumnKind(usize, Option<ColumnType>),
     /// Import wizard: whether column `i` is imported.
     ImportColumnInclude(usize, bool),
-    /// Import wizard: column `c` is, or is no longer, one to melt.
+    /// Import wizard: column `c` is, or is no longer, one to melt. Shift+click takes
+    /// every column between the last click and this one.
     ImportToggleColumn(usize),
+    /// Import wizard: show the long table the melt produces, or the file as it reads.
+    ImportShowMelted(bool),
     /// Import wizard: melt the picked columns, or put the table back as it reads.
     ImportUnpivot(bool),
     ImportOk,
@@ -694,6 +747,9 @@ impl App {
         } else {
             s.repreview();
         }
+        // The kept columns are named, so anything that renames a column or drops it from
+        // the import has to be followed by the melt that holds.
+        s.refresh_unpivot();
     }
 
     pub fn update_dialog(&mut self, msg: DialogMsg) {
@@ -916,10 +972,18 @@ impl App {
             DialogMsg::ImportRole(i, role) => self.import_setting(move |o| o.set_role(i, role), false),
             DialogMsg::ImportColumnKind(i, kind) => self.import_setting(move |o| o.set_column(i, |c| c.kind = kind), false),
             DialogMsg::ImportToggleColumn(c) => {
+                let shift = self.modifiers.shift();
                 if let Some(Dialog::Import(s)) = &mut self.dialog {
-                    // While the melt holds the preview is the long table, whose columns are
-                    // not the file's, so there is nothing to pick.
-                    if s.melted.is_none() {
+                    if shift {
+                        // Extend from the last click to this one, keeping what is picked:
+                        // a run of measurement columns is two clicks rather than twelve.
+                        let a = s.anchor.unwrap_or(c);
+                        for i in a.min(c)..=a.max(c) {
+                            if !s.picked.contains(&i) {
+                                s.picked.push(i);
+                            }
+                        }
+                    } else {
                         match s.picked.iter().position(|&p| p == c) {
                             Some(at) => {
                                 s.picked.remove(at);
@@ -927,26 +991,23 @@ impl App {
                             None => s.picked.push(c),
                         }
                     }
+                    s.anchor = Some(c);
+                    // A melt that already holds follows the picks.
+                    s.refresh_unpivot();
+                }
+            }
+            DialogMsg::ImportShowMelted(on) => {
+                if let Some(Dialog::Import(s)) = &mut self.dialog {
+                    s.show_melted = on;
                 }
             }
             DialogMsg::ImportUnpivot(on) => {
                 // The picked columns are the measurements, so everything else is what
-                // identifies the row and is kept.
-                let keep = match &self.dialog {
-                    Some(Dialog::Import(s)) if on => s
-                        .preview
-                        .names
-                        .iter()
-                        .enumerate()
-                        .filter(|(i, _)| !s.picked.contains(i) && s.preview.include.get(*i).copied().unwrap_or(true))
-                        .map(|(_, n)| n.clone())
-                        .collect(),
-                    _ => Vec::new(),
-                };
+                // identifies the row and is kept; `refresh_unpivot` fills that in.
                 self.import_setting(
                     move |o| {
                         o.unpivot = on.then_some(otto_core::unpivot::Unpivot {
-                            keep,
+                            keep: Vec::new(),
                             name_column: None,
                             value_column: None,
                             drop_blank: false,
@@ -954,6 +1015,10 @@ impl App {
                     },
                     false,
                 );
+                // Undoing the melt leaves no long table to show.
+                if let Some(Dialog::Import(s)) = &mut self.dialog {
+                    s.show_melted = false;
+                }
             }
             DialogMsg::ImportColumnInclude(i, on) => self.import_setting(move |o| o.set_column(i, |c| c.include = on), false),
             DialogMsg::ImportOk => {

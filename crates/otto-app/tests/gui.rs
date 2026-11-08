@@ -617,6 +617,63 @@ fn import_wizard_sorts_out_a_messy_file() {
     let _ = std::fs::remove_file(&path);
 }
 
+/// A run of measurement columns is two clicks, and unpivoting does not take the wizard
+/// away: the types, the ticks and the row roles are still there to set afterwards, and
+/// what is kept follows them.
+#[test]
+fn import_wizard_shift_click_and_controls_after_unpivot() {
+    use iced::keyboard::{self, Modifiers};
+    use otto_core::import::RowRole;
+    use otto_core::table::ColumnType;
+
+    let dir = std::env::temp_dir().join("otto-gui-import-wide");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("wide.csv");
+    std::fs::write(&path, "Well,Donor,D1,D2,D3,D4\nA1,X,1,2,3,4\nA2,Y,5,6,7,8\n").unwrap();
+
+    let (mut app, _) = App::new(None);
+    update(&mut app, Message::ImportPicked(Some(path.clone())));
+    update(&mut app, Message::Dialog(DialogMsg::ImportRole(0, RowRole::Name)));
+
+    // Clicking the first dose column and shift-clicking the last takes the four between.
+    update(&mut app, Message::Dialog(DialogMsg::ImportToggleColumn(2)));
+    update(&mut app, Message::Key(keyboard::Event::ModifiersChanged(Modifiers::SHIFT)));
+    update(&mut app, Message::Dialog(DialogMsg::ImportToggleColumn(5)));
+    update(&mut app, Message::Key(keyboard::Event::ModifiersChanged(Modifiers::default())));
+    let Some(Dialog::Import(s)) = &app.dialog else { panic!("the wizard should be open") };
+    let mut picked = s.picked.clone();
+    picked.sort();
+    assert_eq!(picked, vec![2, 3, 4, 5], "shift takes everything between the two clicks");
+
+    update(&mut app, Message::Dialog(DialogMsg::ImportUnpivot(true)));
+    let Some(Dialog::Import(s)) = &app.dialog else { panic!("still open") };
+    assert_eq!(s.options.unpivot.as_ref().unwrap().keep, ["Well", "Donor"]);
+    assert!(!s.show_melted, "the preview stays on the file as it reads");
+
+    // The controls still work on the file underneath, and the melt follows them: dropping
+    // Donor from the import leaves Well as the only column carried down.
+    update(&mut app, Message::Dialog(DialogMsg::ImportColumnInclude(1, false)));
+    update(&mut app, Message::Dialog(DialogMsg::ImportColumnKind(0, Some(ColumnType::Text))));
+    let Some(Dialog::Import(s)) = &app.dialog else { panic!("still open") };
+    assert_eq!(s.options.unpivot.as_ref().unwrap().keep, ["Well"]);
+    assert_eq!(s.options.column(0).kind, Some(ColumnType::Text), "the type is still the user's to set");
+    assert_eq!(s.melted.as_ref().unwrap().names, vec!["Well", "Condition", "Value"]);
+
+    // Picking one more column after the melt melts it too.
+    update(&mut app, Message::Dialog(DialogMsg::ImportToggleColumn(2)));
+    let Some(Dialog::Import(s)) = &app.dialog else { panic!("still open") };
+    assert_eq!(s.options.unpivot.as_ref().unwrap().keep, ["Well", "D1"], "unpicking D1 makes it identify the row");
+
+    update(&mut app, Message::Dialog(DialogMsg::ImportShowMelted(true)));
+    let Some(Dialog::Import(s)) = &app.dialog else { panic!("still open") };
+    assert!(s.show_melted, "the long table is there to look at when asked for");
+
+    update(&mut app, Message::Dialog(DialogMsg::ImportUnpivot(false)));
+    let Some(Dialog::Import(s)) = &app.dialog else { panic!("still open") };
+    assert!(!s.show_melted, "undoing the melt leaves no long table to show");
+    let _ = std::fs::remove_file(&path);
+}
+
 /// Selecting whole rows: a click picks one, a drag over the row numbers extends to a
 /// block, Ctrl+A takes the lot, and the panel offers the one thing to do with them.
 #[test]
