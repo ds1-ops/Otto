@@ -233,56 +233,32 @@ fn import_view(s: &ImportState) -> El<'_> {
     ));
     // Wide data -- one column per condition -- becomes one row per measurement, which is
     // the shape a graph picks X and Y from and a test compares groups in. Which columns
-    // are measurements is said by clicking their names in the preview, so the question is
-    // asked where the columns are instead of as one tick per column over here.
+    // are measurements is said by clicking their names in the preview, so the button only
+    // commits what the preview already shows. It keeps a set width: its label counts the
+    // picked columns, and a button that resized with the count would shift the panel on
+    // every click.
     let melted = s.melted.is_some();
-    // The melt is made from the file as it reads, so the preview stays on the file while
-    // it holds: the names, types, ticks and row roles are still the ones to set, and the
-    // picked columns stay shaded. The long table it melts to is the other preview.
-    let long = melted && s.show_melted;
     let picked = s.picked.len();
-    let mut unpivot = column![
-        button(
-            text(match (melted, picked) {
-                (true, _) => "Undo unpivot".to_string(),
-                (false, 0) => "Unpivot columns".to_string(),
-                (false, 1) => "Unpivot 1 column".to_string(),
-                (false, n) => format!("Unpivot {n} columns"),
-            })
-            .size(12.5),
-        )
-        .padding([5, 10])
-        .style(if melted { style::secondary } else { style::primary })
-        .on_press_maybe((melted || picked > 1).then(|| Message::Dialog(DialogMsg::ImportUnpivot(!melted)))),
-        caption(match (melted, picked) {
-            (true, _) =>
-                "The picked columns melt. Keep picking them, and setting types and rows, on the file as it reads, or look at the long table it comes out as.",
-            (false, 1) => "One column is the shape the table is already in: pick the other measurement columns too.",
-            _ => "Click the names of the measurement columns below, then unpivot: they become one column of names (\"Condition\") and one of values (\"Value\"). Every other column identifies the row and repeats down each block. Shift+click takes everything between two clicks.",
-        }),
-    ]
-    .spacing(6);
-    if melted {
-        let tab = |label: &'static str, on: bool, msg: DialogMsg| {
-            button(text(label).size(12))
-                .padding([4, 10])
-                .style(if on { style::primary } else { style::secondary })
-                .on_press_maybe((!on).then(|| Message::Dialog(msg)))
-        };
-        unpivot = unpivot.push(
-            column![
-                caption("Preview").size(12),
-                row![tab("File", !long, DialogMsg::ImportShowMelted(false)), tab("Melted", long, DialogMsg::ImportShowMelted(true))].spacing(6),
-            ]
-            .spacing(3),
-        );
-    }
-    settings = settings.push(unpivot);
+    let unpivot = button(
+        text(match (melted, picked) {
+            (true, _) => "Undo unpivot".to_string(),
+            (false, 0) => "Unpivot columns".to_string(),
+            (false, 1) => "Unpivot 1 column".to_string(),
+            (false, n) => format!("Unpivot {n} columns"),
+        })
+        .size(12.5)
+        .center(),
+    )
+    .padding([5, 10])
+    .width(Length::Fixed(190.0))
+    .style(if melted { style::secondary } else { style::primary })
+    .on_press_maybe((melted || picked > 1).then(|| Message::Dialog(DialogMsg::ImportUnpivot(!melted))));
 
+    // The preview is always the file as it reads: the names, the types, the ticks and the
+    // row roles are the file's, and they stay the user's to set after a melt. What the
+    // melt produces is said by the counts line rather than drawn.
     let p = &s.preview;
-    // The summary and the row note are about the file; the grid shows the long table only
-    // when it is the preview asked for.
-    let shown = if long { s.melted.as_ref().unwrap_or(p) } else { p };
+    let shown = p;
     let summary = match &s.error {
         Some(_) => String::new(),
         None => {
@@ -333,28 +309,47 @@ fn import_view(s: &ImportState) -> El<'_> {
     let head_label = |s: &'static str, h: f32| -> El<'static> {
         container(caption(s).size(11)).height(h).width(ROLE).padding([0, 4]).align_y(Alignment::Center).into()
     };
-    let labels = column![
-        column![
-            head_label("Column", HEAD_H),
-            head_label(if long { "" } else { "Type" }, if long { 0.0 } else { TYPE_H }),
-            head_label(if long { "" } else { "Import" }, if long { 0.0 } else { PICK_H }),
-        ]
-        .spacing(2),
-        // The roles are the file's rows; the long table has none to set.
-        if long { El::from(space()) } else { roles.into() },
-    ]
-    .spacing(6)
-    .width(ROLE);
+    let labels_head = column![head_label("Column", HEAD_H), head_label("Type", TYPE_H), head_label("Import", PICK_H)].spacing(2).width(ROLE);
 
     let no_wrap = iced::widget::text::Wrapping::None;
-    let columns = row(shown.names.iter().enumerate().map(|(c, name)| {
+    // The band that names each column and says what to do with it stays put while the
+    // data scrolls under it, so the two are built as separate rows of the same width
+    // rather than as one strip per column.
+    let heads = row(shown.names.iter().enumerate().map(|(c, name)| {
         let included = shown.include[c];
         let chosen = s.options.column(c).kind;
         let current = Choice { value: chosen, label: chosen.map_or("Detect".to_string(), |k| k.label().to_string()) };
         // A column picked to be melted is shaded the way a selected column is in the data
         // table, so what Unpivot will do is visible in the preview itself.
-        let is_picked = !long && s.picked.contains(&c);
-        let cells = Column::with_children(shown.rows.iter().enumerate().map(|(i, (role, row_cells))| {
+        let is_picked = s.picked.contains(&c);
+        let head = container(text(elide(name, 20)).size(12).wrapping(no_wrap))
+            .padding([4, 6])
+            .width(CELL)
+            .height(HEAD_H)
+            .align_y(Alignment::Center)
+            .clip(true)
+            .style(style::header_cell(is_picked));
+        let kind_row = container(
+            pick_list(kinds.clone(), Some(current), move |k: Choice<Option<ColumnType>>| Message::Dialog(DialogMsg::ImportColumnKind(c, k.value)))
+                .text_size(11.5)
+                .padding([2, 6])
+                .width(CELL),
+        )
+        .height(TYPE_H);
+        let include_row = container(checkbox(included).size(14).on_toggle(move |on| Message::Dialog(DialogMsg::ImportColumnInclude(c, on))))
+            .height(PICK_H)
+            .width(CELL)
+            .padding([0, 6]);
+        column![mouse_area(head).on_press(Message::Dialog(DialogMsg::ImportToggleColumn(c))), kind_row, include_row]
+            .spacing(2)
+            .into()
+    }))
+    .spacing(0);
+
+    let cells = row(shown.names.iter().enumerate().map(|(c, _)| {
+        let included = shown.include[c];
+        let is_picked = s.picked.contains(&c);
+        Column::with_children(shown.rows.iter().enumerate().map(|(i, (role, row_cells))| {
             let value = row_cells.get(c).cloned().unwrap_or_default();
             let skipped = *role == RowRole::Skip;
             let faded = !included || skipped;
@@ -375,53 +370,35 @@ fn import_view(s: &ImportState) -> El<'_> {
                     }
                 })
                 .into()
-        }));
-        let head = container(text(elide(name, 20)).size(12).wrapping(no_wrap))
-            .padding([4, 6])
-            .width(CELL)
-            .height(HEAD_H)
-            .align_y(Alignment::Center)
-            .clip(true)
-            .style(style::header_cell(is_picked));
-        let head: El = if long {
-            head.into()
-        } else {
-            mouse_area(head).on_press(Message::Dialog(DialogMsg::ImportToggleColumn(c))).into()
-        };
-        // The type and whether to import belong to the file's columns; the long table's
-        // two new columns are not the user's to set here.
-        let (kind_row, include_row): (El, El) = if long {
-            (space().into(), space().into())
-        } else {
-            (
-                container(
-                    pick_list(kinds.clone(), Some(current), move |k: Choice<Option<ColumnType>>| Message::Dialog(DialogMsg::ImportColumnKind(
-                        c, k.value
-                    )))
-                    .text_size(11.5)
-                    .padding([2, 6])
-                    .width(CELL),
-                )
-                .height(TYPE_H)
-                .into(),
-                container(checkbox(included).size(14).on_toggle(move |on| Message::Dialog(DialogMsg::ImportColumnInclude(c, on))))
-                    .height(PICK_H)
-                    .width(CELL)
-                    .padding([0, 6])
-                    .into(),
-            )
-        };
-        column![column![head, kind_row, include_row].spacing(2), cells].spacing(6).into()
+        }))
+        .into()
     }))
     .spacing(0);
 
+    // The header band and the data are two rows of the same width, stacked: the data in a
+    // vertical scrollable of its own so it alone scrolls down, both inside one horizontal
+    // scrollable so they slide sideways together without any offset to keep in step --
+    // the arrangement the data table uses (see `grid`). The outer one has to be
+    // horizontal only: on an axis a scrollable scrolls, its child is given an unbounded
+    // limit, and the inner `Fill` height would collapse.
+    const GAP: f32 = 4.0;
+    const BAR: f32 = 14.0;
+    let total_w = ROLE + GAP + shown.names.len() as f32 * CELL;
     let grid: El = match &s.error {
-        Some(e) => yellow_box(column![text(e.clone()).size(13)].spacing(6).into()),
-        None if shown.rows.is_empty() => caption("Nothing to show: the file has no rows.").into(),
-        None => scrollable(row![labels, columns].spacing(4))
-            .direction(scrollable::Direction::Both { vertical: Default::default(), horizontal: Default::default() })
-            .height(Length::Fixed(340.0))
-            .into(),
+        Some(e) => container(yellow_box(column![text(e.clone()).size(13)].spacing(6).into())).height(Fill).into(),
+        None if shown.rows.is_empty() => container(caption("Nothing to show: the file has no rows.")).height(Fill).into(),
+        None => {
+            let body_rows = scrollable(row![roles, cells].spacing(GAP).width(Length::Fixed(total_w)))
+                .height(Fill)
+                .width(Length::Fixed(total_w + BAR));
+            let table = column![row![labels_head, heads].spacing(GAP).width(Length::Fixed(total_w)), body_rows].height(Fill);
+            // The horizontal bar is painted over the content rather than given room of its
+            // own, so the last row keeps clear of it.
+            scrollable(container(table).padding(iced::Padding { bottom: BAR, ..Default::default() }))
+                .direction(scrollable::Direction::Horizontal(scrollable::Scrollbar::default()))
+                .height(Fill)
+                .into()
+        }
     };
 
     let note: El = if p.total_rows > p.rows.len() {
@@ -433,24 +410,18 @@ fn import_view(s: &ImportState) -> El<'_> {
     let body = column![
         row![
             container(settings).width(Length::Fixed(240.0)),
-            column![
-                desc(
-                    "Say what each row is on the left of the preview. Several name rows join with \" | \", so a header \
-                     spread over two rows becomes one name per column, and a title line above the table can be skipped."
-                ),
-                caption(summary).size(12),
-            ]
-            .spacing(6)
-            .width(Fill),
+            space::horizontal(),
+            column![unpivot, caption(summary).size(12).width(Length::Fixed(260.0))].spacing(8),
         ]
         .spacing(16),
         grid,
         note,
         footer(Message::Dialog(DialogMsg::ImportOk), s.unpivot_error.as_deref()),
     ]
-    .spacing(12);
+    .spacing(12)
+    .height(Fill);
     let title = s.path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "Import".into());
-    frame(format!("Import {title}"), body.into(), 900.0)
+    frame_sized(format!("Import {title}"), body.into(), 900.0, 740.0)
 }
 
 /// The statistics engine dialog: R, Otto's packages and their setup.
@@ -484,10 +455,8 @@ pub struct ImportState {
     /// The column last clicked in the preview, so Shift+click can take everything between
     /// it and the next click.
     pub anchor: Option<usize>,
-    /// While the melt holds: show the long table instead of the file as it reads.
-    pub show_melted: bool,
-    /// The melted preview, while the melt holds. `preview` stays the file as it reads, so
-    /// undoing it needs nothing re-read.
+    /// The melted preview, while the melt holds. It is not drawn -- the preview stays the
+    /// file as it reads -- but building it is what says whether the melt is refused.
     pub melted: Option<ImportPreview>,
     /// Why the melt was refused, if it was.
     pub unpivot_error: Option<String>,
@@ -563,7 +532,6 @@ impl ImportState {
             error: None,
             picked: Vec::new(),
             anchor: None,
-            show_melted: false,
             melted: None,
             unpivot_error: None,
         };
@@ -691,8 +659,6 @@ pub enum DialogMsg {
     /// Import wizard: column `c` is, or is no longer, one to melt. Shift+click takes
     /// every column between the last click and this one.
     ImportToggleColumn(usize),
-    /// Import wizard: show the long table the melt produces, or the file as it reads.
-    ImportShowMelted(bool),
     /// Import wizard: melt the picked columns, or put the table back as it reads.
     ImportUnpivot(bool),
     ImportOk,
@@ -996,11 +962,6 @@ impl App {
                     s.refresh_unpivot();
                 }
             }
-            DialogMsg::ImportShowMelted(on) => {
-                if let Some(Dialog::Import(s)) = &mut self.dialog {
-                    s.show_melted = on;
-                }
-            }
             DialogMsg::ImportUnpivot(on) => {
                 // The picked columns are the measurements, so everything else is what
                 // identifies the row and is kept; `refresh_unpivot` fills that in.
@@ -1015,10 +976,6 @@ impl App {
                     },
                     false,
                 );
-                // Undoing the melt leaves no long table to show.
-                if let Some(Dialog::Import(s)) = &mut self.dialog {
-                    s.show_melted = false;
-                }
             }
             DialogMsg::ImportColumnInclude(i, on) => self.import_setting(move |o| o.set_column(i, |c| c.include = on), false),
             DialogMsg::ImportOk => {
@@ -1573,14 +1530,15 @@ fn yellow_box<'a>(content: El<'a>) -> El<'a> {
 }
 
 fn footer<'a>(ok: Message, error: Option<&'a str>) -> El<'a> {
+    // The line keeps its height whether or not there is anything to say, so a refusal
+    // appearing does not push the buttons down.
     let err: El = match error {
         Some(e) => text(e).size(12.5).color(style::DANGER).into(),
         None => space().into(),
     };
     column![
-        err,
+        container(err).height(Length::Fixed(17.0)),
         row![
-            button(text("Learn").size(13)).padding([5, 18]).style(style::secondary),
             space::horizontal(),
             button(text("Cancel").size(13)).padding([5, 18]).style(style::secondary).on_press(Message::Dialog(DialogMsg::Cancel)),
             button(text("OK").size(13)).padding([5, 26]).style(style::primary).on_press(ok),
@@ -1604,6 +1562,30 @@ fn frame<'a>(title: String, body: El<'a>, width: f32) -> El<'a> {
         .padding(16)
         .width(width)
         .max_height(760.0)
+        .style(|_| container::Style {
+            background: Some(style::PANEL.into()),
+            border: iced::Border { color: style::BORDER, width: 1.0, radius: 8.0.into() },
+            shadow: iced::Shadow { color: Color::from_rgba8(0, 0, 0, 0.6), offset: iced::Vector::new(0.0, 8.0), blur_radius: 30.0 },
+            text_color: Some(style::TEXT),
+            ..Default::default()
+        })
+        .into()
+}
+
+/// A dialog of a set size whose body lays itself out. The body is not wrapped in a
+/// scrollable, so it can pin its own footer and scroll only the part that should -- which
+/// also means a `Fill` child inside it resolves, as it cannot inside [`frame`].
+fn frame_sized<'a>(title: String, body: El<'a>, width: f32, height: f32) -> El<'a> {
+    let title_bar = row![
+        text(title).size(14),
+        space::horizontal(),
+        crate::view::close_x(Message::Dialog(DialogMsg::Cancel))
+    ]
+    .align_y(Alignment::Center);
+    container(column![title_bar, body].spacing(12))
+        .padding(16)
+        .width(width)
+        .height(height)
         .style(|_| container::Style {
             background: Some(style::PANEL.into()),
             border: iced::Border { color: style::BORDER, width: 1.0, radius: 8.0.into() },

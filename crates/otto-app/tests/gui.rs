@@ -648,7 +648,6 @@ fn import_wizard_shift_click_and_controls_after_unpivot() {
     update(&mut app, Message::Dialog(DialogMsg::ImportUnpivot(true)));
     let Some(Dialog::Import(s)) = &app.dialog else { panic!("still open") };
     assert_eq!(s.options.unpivot.as_ref().unwrap().keep, ["Well", "Donor"]);
-    assert!(!s.show_melted, "the preview stays on the file as it reads");
 
     // The controls still work on the file underneath, and the melt follows them: dropping
     // Donor from the import leaves Well as the only column carried down.
@@ -664,13 +663,12 @@ fn import_wizard_shift_click_and_controls_after_unpivot() {
     let Some(Dialog::Import(s)) = &app.dialog else { panic!("still open") };
     assert_eq!(s.options.unpivot.as_ref().unwrap().keep, ["Well", "D1"], "unpicking D1 makes it identify the row");
 
-    update(&mut app, Message::Dialog(DialogMsg::ImportShowMelted(true)));
-    let Some(Dialog::Import(s)) = &app.dialog else { panic!("still open") };
-    assert!(s.show_melted, "the long table is there to look at when asked for");
+    snapshot(&app, "import-wizard-melted");
 
     update(&mut app, Message::Dialog(DialogMsg::ImportUnpivot(false)));
     let Some(Dialog::Import(s)) = &app.dialog else { panic!("still open") };
-    assert!(!s.show_melted, "undoing the melt leaves no long table to show");
+    assert!(s.melted.is_none(), "undoing the melt leaves no long table behind");
+    assert!(s.options.unpivot.is_none());
     let _ = std::fs::remove_file(&path);
 }
 
