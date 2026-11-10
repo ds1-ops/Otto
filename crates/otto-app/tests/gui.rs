@@ -498,6 +498,30 @@ fn quick_graph_panel_folds_and_filters_by_range() {
     assert_eq!(app.engine.plot_data("G1").unwrap().points.len(), 4);
 }
 
+/// A value picker with more values than fit: the scrollbar sits against the right edge of
+/// the menu, clear of the labels, and All / None stay inset with the text.
+#[test]
+fn a_long_value_picker_scrolls_against_its_right_edge() {
+    let cytokines = ["IL-2", "IL-4", "IL-6", "IL-10", "IL-17A", "IFN-g", "TNF-a", "GM-CSF", "MCP-1", "IP-10", "MIP-1b", "VEGF"];
+    let mut text = format!("Treatment,Timepoint (h),{}\n", cytokines.join(","));
+    for (r, treatment) in ["Vehicle", "Anti-CD3", "PMA/Iono"].iter().enumerate() {
+        for h in [6, 24] {
+            let values: Vec<String> = (0..cytokines.len()).map(|c| format!("{}.{}", r + c, h)).collect();
+            text.push_str(&format!("{treatment},{h},{}\n", values.join(",")));
+        }
+    }
+    let (mut app, _) = App::new(None);
+    update(&mut app, Message::Cmd(Command::TableImportText(otto_engine::ImportTextArgs {
+        text,
+        name: Some("Panel".into()),
+        has_header: true,
+        options: None,
+    })));
+    update(&mut app, Message::NewGraph(GraphKind::ColumnBar));
+    update(&mut app, Message::ToggleDropdown("y".into()));
+    panel_snapshot_of(&app, "G1", "panel-value-picker");
+}
+
 fn panel_snapshot(app: &App, name: &str) {
     panel_snapshot_of(app, "G2", name)
 }

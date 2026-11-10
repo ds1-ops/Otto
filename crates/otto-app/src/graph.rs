@@ -776,28 +776,34 @@ fn multi_picker<'a>(
     if options.is_empty() {
         list = list.push(caption("No suitable columns"));
     }
+    // The menu's own padding is top and bottom only: the list runs the full width of it
+    // so its scrollbar sits against the right edge, where a scrollbar belongs, and the
+    // text and the buttons are inset by their own padding instead.
+    const PAD: f32 = 8.0;
+    let inset = |e: El<'a>| container(e).padding(iced::Padding { left: PAD, right: PAD, ..Default::default() });
     let mut menu = Column::new().spacing(6);
     if p.bulk && options.len() > 1 {
         let (all, none) = (on_change.clone(), on_change.clone());
         let opts = options.clone();
-        menu = menu.push(
+        menu = menu.push(inset(
             row![
                 button(text("All").size(12)).padding([2, 6]).style(style::link).on_press(all(opts)),
                 button(text("None").size(12)).padding([2, 6]).style(style::link).on_press(none(Vec::new())),
             ]
-            .spacing(4),
-        );
+            .spacing(4)
+            .into(),
+        ));
     }
-    // The scrollbar is given room of its own: left to overlay, it sits on top of the
-    // right-hand end of every label in the list.
+    // `spacing` is what makes the bar take room of its own rather than paint over the
+    // right-hand end of every label, and it is the gap between the two.
     menu = menu.push(
-        scrollable(list)
+        scrollable(inset(list.into()).width(Fill))
             .height(Length::Shrink)
-            .direction(scrollable::Direction::Vertical(scrollable::Scrollbar::default().spacing(6))),
+            .direction(scrollable::Direction::Vertical(scrollable::Scrollbar::default().spacing(2))),
     );
     // No width of its own: the menu is at least as wide as the anchor and grows with its
     // longest label, up to the cap the overlay sets.
-    let menu = container(menu).padding(8).max_height(320.0).style(style::menu);
+    let menu = container(menu).padding([PAD, 0.0]).max_height(320.0).style(style::menu);
     drop_down(anchor, menu, open, Message::CloseDropdown).into()
 }
 
