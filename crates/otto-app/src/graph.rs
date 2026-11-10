@@ -173,7 +173,9 @@ fn foldable<'a>(app: &'a App, key: &'static str, title: &str, default_open: bool
     .padding([2, 0])
     .style(style::link)
     .on_press(Message::TogglePanelSection(key, !open));
-    let mut col = Column::new().spacing(10).push(head);
+    // A hairline over every heading: the panel is one long column of settings, and
+    // without it a shut section reads as part of the one above.
+    let mut col = Column::new().spacing(10).push(crate::view::hline()).push(head);
     if open {
         col = col.push(content());
     }
@@ -194,7 +196,7 @@ fn blocks<'a>(parts: Vec<(&'static str, El<'a>)>) -> El<'a> {
 }
 
 fn section<'a>(title: &str, content: impl Into<El<'a>>) -> El<'a> {
-    column![heading(title), content.into()].spacing(8).into()
+    column![crate::view::hline(), heading(title), content.into()].spacing(8).into()
 }
 
 fn mapping(gid: &str) -> GraphMappingArgs {
@@ -658,8 +660,12 @@ fn data_section<'a>(app: &'a App, spec: &'a GraphSpec, t: &'a otto_core::DataTab
         ),
     ]
     .spacing(8);
+    // Group by takes a numeric column too: a dose or a timepoint is a perfectly good set
+    // of data sets, one per value it takes. The measurement columns already plotted are
+    // left out, since grouping by them would make one data set per value.
+    let group_names: Vec<String> = t.columns.iter().filter(|c| !spec.y.contains(&c.name)).map(|c| c.name.clone()).collect();
     let g4 = gid.clone();
-    let groups = multi_picker(app, "group", Picker { placeholder: "(none)", ordered: true, combined: true, bulk: false }, factor_names, spec.group.clone(), move |g| {
+    let groups = multi_picker(app, "group", Picker { placeholder: "(none)", ordered: true, combined: true, bulk: false }, group_names, spec.group.clone(), move |g| {
         Message::Cmd(Command::GraphSetMapping(GraphMappingArgs { group: Some(OneOrMany::Many(g)), ..mapping(&g4) }))
     });
     col = col.push(field(if spec.kind == GraphKind::Heatmap { "Rows (Group by)" } else { "Group by" }, groups));
@@ -782,8 +788,16 @@ fn multi_picker<'a>(
             .spacing(4),
         );
     }
-    menu = menu.push(scrollable(list).height(Length::Shrink));
-    let menu = container(menu).padding(8).max_height(320.0).width(Fill).style(style::menu);
+    // The scrollbar is given room of its own: left to overlay, it sits on top of the
+    // right-hand end of every label in the list.
+    menu = menu.push(
+        scrollable(list)
+            .height(Length::Shrink)
+            .direction(scrollable::Direction::Vertical(scrollable::Scrollbar::default().spacing(6))),
+    );
+    // No width of its own: the menu is at least as wide as the anchor and grows with its
+    // longest label, up to the cap the overlay sets.
+    let menu = container(menu).padding(8).max_height(320.0).style(style::menu);
     drop_down(anchor, menu, open, Message::CloseDropdown).into()
 }
 
@@ -851,16 +865,15 @@ fn filters_section<'a>(app: &'a App, spec: &'a GraphSpec, t: &'a otto_core::Data
                     levels.clone(),
                     selected,
                     move |mut include: Vec<String>| {
-                        // Keep at least one value: an empty selection would mean "no rows".
-                        if include.is_empty() {
-                            return Message::Noop;
-                        }
                         let mut filters = all_filters.clone();
                         let kept = filters.iter().find(|f| f.column == column).cloned().unwrap_or_default();
                         filters.retain(|f| f.column != column);
+                        // Everything ticked is the same as no filter; anything less is a
+                        // list to match against, including a list of nothing, which is
+                        // what "None" leaves behind until a value is ticked again.
                         if include.len() < all_levels.len() {
                             include.sort_by_key(|l| all_levels.iter().position(|x| x == l));
-                            filters.push(Filter { column: column.clone(), include, ..kept });
+                            filters.push(Filter { column: column.clone(), include, by_value: true, ..kept });
                         }
                         set(filters)
                     },

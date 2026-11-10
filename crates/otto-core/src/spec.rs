@@ -640,6 +640,10 @@ pub(crate) fn is_plain_numbers(n: &AxisNumbers) -> bool {
     *n == AxisNumbers::Plain
 }
 
+pub(crate) fn is_not_set(b: &bool) -> bool {
+    !*b
+}
+
 /// Keeps only the rows that pass on `column`: for a categorical or text column, those
 /// whose value is one of `include`; for a numeric one, those inside `min`..`max`. Both can
 /// be given, and an empty filter keeps every row.
@@ -648,6 +652,11 @@ pub struct Filter {
     pub column: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub include: Vec<String>,
+    /// `include` is a list to match against even when it is empty, which keeps no rows at
+    /// all. Without it an empty list is simply no list -- which is what a filter that only
+    /// gives a numeric range has -- so "none of these values" could not be said.
+    #[serde(default, skip_serializing_if = "is_not_set")]
+    pub by_value: bool,
     /// Numeric columns: the smallest value to keep. A row with no value is left out of any
     /// range, since it cannot be shown to be inside one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -660,14 +669,16 @@ pub struct Filter {
 impl Filter {
     /// Whether the filter keeps every row, which is the same as not having it.
     pub fn keeps_everything(&self) -> bool {
-        self.include.is_empty() && self.min.is_none() && self.max.is_none()
+        !self.by_value && self.include.is_empty() && self.min.is_none() && self.max.is_none()
     }
 
     /// Whether row `r` of `column` passes.
     pub fn keeps(&self, col: &crate::table::Column, r: usize) -> bool {
-        if !self.include.is_empty() {
+        if self.by_value || !self.include.is_empty() {
+            // The same label the column lists as a level, so a formatted number -- a
+            // percentage, a date -- is matched as it reads rather than as a bare number.
             let label = match col.kind() {
-                crate::table::ColumnKind::Numeric => col.number(r).map(crate::table::format_number),
+                crate::table::ColumnKind::Numeric => col.number(r).map(|v| crate::table::format_value(v, col.format())),
                 _ => col.label(r).map(str::to_string),
             };
             if !label.is_some_and(|l| self.include.contains(&l)) {
@@ -1129,5 +1140,28 @@ mod tests {
         assert_eq!(f.describe(), "Dose: 5-50".replace('-', "\u{2013}"));
         assert!(!f.keeps_everything());
         assert!(Filter { column: "Dose".into(), ..Default::default() }.keeps_everything());
+    }
+
+    /// "None" in the value picker: a list of nothing keeps nothing, which a filter with
+    /// no list at all -- a range filter, or no filter -- must not be confused with.
+    #[test]
+    fn a_list_of_no_values_keeps_no_rows() {
+        let col = crate::table::Column::categorical("Donor", &[Some("D01".into()), Some("D02".into())]);
+        let none = Filter { column: "Donor".into(), by_value: true, ..Default::default() };
+        assert!(!none.keeps_everything(), "nothing ticked is not the same as no filter");
+        assert_eq!((0..2).map(|r| none.keeps(&col, r)).collect::<Vec<bool>>(), vec![false, false]);
+        let unset = Filter { column: "Donor".into(), ..Default::default() };
+        assert!(unset.keeps_everything());
+        assert!((0..2).all(|r| unset.keeps(&col, r)));
+    }
+
+    /// A numeric column is matched as its levels read, so a percentage filters on "50%"
+    /// -- what the picker offered -- and not on the bare number behind it.
+    #[test]
+    fn a_formatted_number_filters_as_it_reads() {
+        let col = crate::table::Column::numeric_formatted("Share", vec![Some(50.0), Some(75.0)], crate::table::NumberFormat::Percent);
+        assert_eq!(col.levels(), vec!["50%", "75%"]);
+        let f = Filter { column: "Share".into(), include: vec!["50%".into()], by_value: true, ..Default::default() };
+        assert_eq!((0..2).map(|r| f.keeps(&col, r)).collect::<Vec<bool>>(), vec![true, false]);
     }
 }

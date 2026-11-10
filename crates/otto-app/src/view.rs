@@ -141,6 +141,11 @@ fn group<'a>(title: &'a str, buttons: Vec<El<'a>>) -> El<'a> {
     column![row(buttons).spacing(1), caption(title).size(9.5)].spacing(1).align_x(Alignment::Center).into()
 }
 
+/// The hairline that sets one section of a panel off from the one above it.
+pub fn hline<'a>() -> El<'a> {
+    rule::horizontal(1).style(|_| rule::Style { color: style::BORDER, radius: 0.0.into(), fill_mode: rule::FillMode::Full, snap: true }).into()
+}
+
 /// The hairline between the centre area and an edge panel.
 fn vline<'a>() -> El<'a> {
     rule::vertical(1).style(|_| rule::Style { color: style::BORDER, radius: 0.0.into(), fill_mode: rule::FillMode::Full, snap: true }).into()

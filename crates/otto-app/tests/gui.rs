@@ -474,6 +474,28 @@ fn quick_graph_panel_folds_and_filters_by_range() {
     }
     assert!(app.section_open("appearance", false), "clicking the title opens it");
     panel_snapshot_of(&app, "G1", "panel-quick-graph");
+
+    // "None" in a value picker unticks everything, which keeps no rows -- a list of
+    // nothing, not the absent list that means "no filter". "All" puts it back.
+    update(&mut app, Message::ToggleDropdown("filter:Condition".into()));
+    let mut sim = Simulator::with_size(iced::Settings::default(), (380.0, 1700.0), otto_app::graph::panel(&app, "G1"));
+    sim.click("None").expect("the None shortcut of the open value picker");
+    for m in sim.into_messages().collect::<Vec<_>>() {
+        update(&mut app, m);
+    }
+    let f = app.engine.project.graphs[0].filters.iter().find(|f| f.column == "Condition").expect("a filter on Condition");
+    assert!(f.by_value && f.include.is_empty(), "nothing ticked: {f:?}");
+    assert!(!f.keeps_everything(), "which is not the same as having no filter");
+    let why = app.engine.plot_data("G1").expect_err("no rows left to plot").to_string();
+    assert!(why.contains("no rows left to plot"), "{why}");
+
+    let mut sim = Simulator::with_size(iced::Settings::default(), (380.0, 1700.0), otto_app::graph::panel(&app, "G1"));
+    sim.click("All").expect("the All shortcut");
+    for m in sim.into_messages().collect::<Vec<_>>() {
+        update(&mut app, m);
+    }
+    assert!(!app.engine.project.graphs[0].filters.iter().any(|f| f.column == "Condition"), "everything ticked is no filter");
+    assert_eq!(app.engine.plot_data("G1").unwrap().points.len(), 4);
 }
 
 fn panel_snapshot(app: &App, name: &str) {

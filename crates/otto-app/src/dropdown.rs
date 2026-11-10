@@ -126,8 +126,13 @@ impl<Message: Clone> overlay::Overlay<Message, Theme, Renderer> for Menu<'_, '_,
         let below = bounds.height - (self.anchor.y + self.anchor.height) - gap - 6.0;
         let above = self.anchor.y - gap - 6.0;
         let max_height = below.max(above).max(60.0);
-        let width = self.anchor.width.max(160.0);
-        let limits = layout::Limits::new(Size::new(width, 0.0), Size::new(width, max_height));
+        // At least as wide as the anchor, and free to grow with its content up to a cap:
+        // a list of long level names is unreadable cut to the width of the row it hangs
+        // from, and a menu stretched to the cap when it holds nothing but "D01" is just
+        // as wrong.
+        let min = self.anchor.width.max(160.0);
+        let max = min.max(300.0).min(bounds.width);
+        let limits = layout::Limits::new(Size::new(min, 0.0), Size::new(max, max_height));
         let node = self.menu.as_widget_mut().layout(self.tree, renderer, &limits);
         let size = node.size();
         // Open downwards unless there is clearly more room above.

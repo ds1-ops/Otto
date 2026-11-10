@@ -197,9 +197,12 @@ fn names_of(table: &DataTable, kind: Option<ColumnKind>) -> String {
 }
 
 /// Category label of a cell; numbers are used as labels too.
+/// The level a row falls in, as [`Column::levels`] spells it -- the two are looked up
+/// against each other, so a formatted number (a percentage, a date) has to read the same
+/// way in both or a numeric factor would find no levels at all.
 fn level_label(col: &Column, row: usize) -> Option<String> {
     match col.kind() {
-        ColumnKind::Numeric => col.number(row).map(otto_core::table::format_number),
+        ColumnKind::Numeric => col.number(row).map(|v| otto_core::table::format_value(v, col.format())),
         _ => col.label(row).map(str::to_string),
     }
 }

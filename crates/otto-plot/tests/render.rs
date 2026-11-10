@@ -317,6 +317,18 @@ fn data_exports_match_plot() {
     assert!(r.data_table(DataLayout::Long).to_tsv().contains('\t'));
 }
 
+/// A dose or a timepoint is as good a set of data sets as a treatment is: grouping a bar
+/// graph by a numeric column makes one data set per value it takes, labelled as the
+/// column reads.
+#[test]
+fn a_bar_graph_groups_by_a_numeric_column() {
+    let s = spec(GraphKind::GroupedInterleaved, Some("Genotype"), &["Response"], Some("Dose"), Format::Wide);
+    let r = otto_plot::render(&s, &dose_table()).unwrap();
+    assert_eq!(r.data.sets, vec!["0", "1", "3", "10", "30", "100"], "one data set per dose, in numeric order");
+    assert_eq!(r.data.x_levels, vec!["WT", "KO"]);
+    assert_eq!(r.data.groups.len(), 12, "a bar per genotype per dose");
+}
+
 #[test]
 fn helpful_mapping_errors() {
     let table = sample();

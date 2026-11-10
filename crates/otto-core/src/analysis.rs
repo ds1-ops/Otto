@@ -1211,7 +1211,7 @@ impl GraphBasis {
                 let mut include = f.include.clone();
                 include.sort();
                 include.dedup();
-                crate::spec::Filter { column: f.column.clone(), include, min: f.min, max: f.max }
+                crate::spec::Filter { column: f.column.clone(), include, by_value: f.by_value, min: f.min, max: f.max }
             })
             .collect();
         filters.sort_by(|a, b| a.column.cmp(&b.column));
