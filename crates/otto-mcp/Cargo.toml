@@ -4,6 +4,7 @@ description = "Otto MCP server: exposes every Otto command as an MCP tool (stdio
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+rust-version.workspace = true
 
 [dependencies]
 otto-engine.workspace = true

@@ -27,7 +27,6 @@ calamine = "0.36"
 # Windows-1252 and UTF-16 files instead of mangling them.
 encoding_rs = "0.8"
 statrs = "0.19"
-ttf-parser = "0.25"
 # Pinned to the resvg/usvg generation that iced 0.14 already uses, so only one copy is built.
 resvg = "0.45"
 usvg = "0.45"

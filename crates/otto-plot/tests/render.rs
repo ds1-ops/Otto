@@ -972,9 +972,12 @@ fn contingency_lays_out_its_counts() {
 /// instead of walking every point. They must give back exactly what that walk gave, in
 /// the same order, for every graph the gallery draws -- the order is what pairs a point
 /// with its label and what fixes the order markers are emitted in.
+/// A graph to index: its kind, its table, and the columns it maps to X, Y and Group by.
+type IndexCase = (GraphKind, DataTable, &'static str, Vec<&'static str>, Vec<&'static str>);
+
 #[test]
 fn the_point_index_agrees_with_scanning_every_point() {
-    let cases: Vec<(GraphKind, DataTable, &str, Vec<&str>, Vec<&str>)> = vec![
+    let cases: Vec<IndexCase> = vec![
         (GraphKind::ColumnBar, sample(), "Condition", vec!["IL2"], vec![]),
         (GraphKind::GroupedInterleaved, sample(), "Condition", vec!["IL2"], vec!["Additive"]),
         (GraphKind::Box, sample(), "Condition", vec!["IL2"], vec![]),

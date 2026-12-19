@@ -348,7 +348,7 @@ fn import_view(s: &ImportState) -> El<'_> {
         // one the melt gave them and they are not the user's to leave out, so they read
         // as a type and a tick that cannot be changed.
         let from = source[c];
-        let included = from.map_or(true, |f| p.include[f]);
+        let included = from.is_none_or(|f| p.include[f]);
         let chosen = from.and_then(|f| s.options.column(f).kind);
         let current = Choice { value: chosen, label: chosen.map_or("Detect".to_string(), |k| k.label().to_string()) };
         // A column picked to be melted is shaded the way a selected column is in the data
@@ -391,7 +391,7 @@ fn import_view(s: &ImportState) -> El<'_> {
     .spacing(0);
 
     let cells = row(shown.names.iter().enumerate().map(|(c, _)| {
-        let included = source[c].map_or(true, |f| p.include[f]);
+        let included = source[c].is_none_or(|f| p.include[f]);
         let is_picked = !melted_view && s.picked.contains(&c);
         Column::with_children(shown.rows.iter().enumerate().map(|(i, (role, row_cells))| {
             let value = row_cells.get(c).cloned().unwrap_or_default();
@@ -585,6 +585,9 @@ impl ImportState {
     }
 }
 
+// The states differ a lot in size (an import carries a whole preview table); a dialog is
+// one at a time and short-lived, so the room the largest takes is not worth an indirection.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug)]
 pub enum Dialog {
     Analyze(AnalyzeState),

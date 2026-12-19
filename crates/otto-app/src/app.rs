@@ -1476,7 +1476,7 @@ impl App {
             }
             Message::WindowSize(size) => {
                 self.window_height = size.height;
-                return self.update(Message::Resized(size.width));
+                self.update(Message::Resized(size.width))
             }
             Message::TogglePanel(side) => {
                 let (nav, panel) = panels_fit(self.window_width);

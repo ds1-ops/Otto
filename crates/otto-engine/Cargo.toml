@@ -4,6 +4,7 @@ description = "Otto command bus: every user action as a serializable Command, ap
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+rust-version.workspace = true
 
 [dependencies]
 otto-core.workspace = true

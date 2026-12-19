@@ -195,51 +195,6 @@ pub fn view<'a>(app: &'a App, t: &'a DataTable) -> El<'a> {
     .into()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Culling columns must not move the ones left: whatever the scroll position, the
-    /// widths of the columns built plus the two pads have to come to the same total.
-    #[test]
-    fn culled_columns_and_their_pads_add_up() {
-        let widths = [92.0f32, 240.0, 120.0, 92.0, 160.0, 200.0, 92.0];
-        let total: f32 = widths.iter().sum();
-        for view_w in [120.0f32, 300.0, 700.0, 5000.0] {
-            let mut x = -ROW_HEADER_W;
-            while x < total + ROW_HEADER_W {
-                let (first, last, before, after) = visible_columns(&widths, x, Some(view_w));
-                let shown: f32 = widths[first..last].iter().sum();
-                assert!(
-                    (before + shown + after - total).abs() < 0.01,
-                    "scroll {x}, view {view_w}: {before} + {shown} + {after} != {total}"
-                );
-                x += 37.0;
-            }
-        }
-    }
-
-    /// Before anything is scrolled the viewport is unknown, and then every column is
-    /// built -- which is what the first frame, and every screenshot test, renders.
-    #[test]
-    fn an_unknown_viewport_culls_nothing() {
-        let widths = [92.0f32, 240.0, 120.0];
-        assert_eq!(visible_columns(&widths, 0.0, None), (0, 3, 0.0, 0.0));
-        assert_eq!(visible_columns(&[], 0.0, Some(500.0)), (0, 0, 0.0, 0.0));
-    }
-
-    /// A column just off each edge is still built, so dragging the scrollbar never shows
-    /// a gap where one has not been drawn yet.
-    #[test]
-    fn the_columns_on_screen_are_the_ones_shown() {
-        let widths = [100.0f32; 6];
-        // Scrolled past the row header by two columns, a 250 px viewport covers 3 of them.
-        let (first, last, before, _) = visible_columns(&widths, ROW_HEADER_W + 250.0, Some(250.0));
-        assert_eq!((first, last), (2, 5));
-        assert_eq!(before, 200.0);
-    }
-}
-
 /// Dropdown id of the table's "add column" menu.
 pub const ADD_COLUMN_MENU: &str = "add-column";
 /// Dropdown id of its formula field, which the menu's second choice opens.
@@ -327,4 +282,49 @@ fn formula_menu<'a>(app: &'a App, t: &'a DataTable) -> El<'a> {
     .width(330)
     .style(style::menu)
     .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Culling columns must not move the ones left: whatever the scroll position, the
+    /// widths of the columns built plus the two pads have to come to the same total.
+    #[test]
+    fn culled_columns_and_their_pads_add_up() {
+        let widths = [92.0f32, 240.0, 120.0, 92.0, 160.0, 200.0, 92.0];
+        let total: f32 = widths.iter().sum();
+        for view_w in [120.0f32, 300.0, 700.0, 5000.0] {
+            let mut x = -ROW_HEADER_W;
+            while x < total + ROW_HEADER_W {
+                let (first, last, before, after) = visible_columns(&widths, x, Some(view_w));
+                let shown: f32 = widths[first..last].iter().sum();
+                assert!(
+                    (before + shown + after - total).abs() < 0.01,
+                    "scroll {x}, view {view_w}: {before} + {shown} + {after} != {total}"
+                );
+                x += 37.0;
+            }
+        }
+    }
+
+    /// Before anything is scrolled the viewport is unknown, and then every column is
+    /// built -- which is what the first frame, and every screenshot test, renders.
+    #[test]
+    fn an_unknown_viewport_culls_nothing() {
+        let widths = [92.0f32, 240.0, 120.0];
+        assert_eq!(visible_columns(&widths, 0.0, None), (0, 3, 0.0, 0.0));
+        assert_eq!(visible_columns(&[], 0.0, Some(500.0)), (0, 0, 0.0, 0.0));
+    }
+
+    /// A column just off each edge is still built, so dragging the scrollbar never shows
+    /// a gap where one has not been drawn yet.
+    #[test]
+    fn the_columns_on_screen_are_the_ones_shown() {
+        let widths = [100.0f32; 6];
+        // Scrolled past the row header by two columns, a 250 px viewport covers 3 of them.
+        let (first, last, before, _) = visible_columns(&widths, ROW_HEADER_W + 250.0, Some(250.0));
+        assert_eq!((first, last), (2, 5));
+        assert_eq!(before, 200.0);
+    }
 }

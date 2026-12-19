@@ -422,11 +422,16 @@ fn eval(node: &Node, cols: &[&crate::table::Column], row: usize) -> Option<f64> 
                 Func::Ln => a.ln(),
                 // log(x, 10) has to agree with log10(x): the general form is ln x / ln b,
                 // which lands a hair under 3 for log(1000, 10).
-                Func::Log => match eval(&args[1], cols, row)? {
-                    b if b == 10.0 => a.log10(),
-                    b if b == 2.0 => a.log2(),
-                    b => a.log(b),
-                },
+                Func::Log => {
+                    let b = eval(&args[1], cols, row)?;
+                    if b == 10.0 {
+                        a.log10()
+                    } else if b == 2.0 {
+                        a.log2()
+                    } else {
+                        a.log(b)
+                    }
+                }
                 Func::Exp => a.exp(),
                 Func::Sqrt => a.sqrt(),
                 Func::Abs => a.abs(),
