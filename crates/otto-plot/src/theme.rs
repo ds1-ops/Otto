@@ -1,6 +1,6 @@
 //! The fixed Prism-style publication theme and color palettes. All lengths are in points.
 
-use otto_core::{Palette, Symbol};
+use otto_core::{Palette, Symbol, SymbolFill};
 
 use crate::scene::{Color, Item, Stroke};
 
@@ -38,6 +38,8 @@ pub struct Theme {
     pub cap_frac: f64,
     /// Error-bar cap width on XY graphs.
     pub xy_cap: f64,
+    /// Error bars are drawn finer than the bars they sit on, as Prism draws them.
+    pub error_width: f64,
     pub legend_gap: f64,
     pub legend_swatch: f64,
     pub legend_row: f64,
@@ -61,6 +63,7 @@ impl Default for Theme {
             cluster_frac: 0.8,
             cap_frac: 0.5,
             xy_cap: 3.0,
+            error_width: OPEN_STROKE,
             legend_gap: 5.0,
             legend_swatch: 5.0,
             legend_row: 8.5,
@@ -154,15 +157,30 @@ pub fn volcano_color(palette: Palette, i: usize) -> Color {
     Color::from_hex(hex)
 }
 
+/// The hairline an open symbol is drawn with (pt).
+pub const OPEN_STROKE: f64 = 0.5;
+
+/// How a symbol is painted: the fill it takes and the outline around it. `color` is the
+/// symbol's own colour and `bar` the colour of whatever it sits on.
+pub fn marker_paint(fill: SymbolFill, color: Color, bar: Color) -> (Option<Color>, Option<Stroke>) {
+    let hairline = Stroke { color, width: OPEN_STROKE };
+    match fill {
+        SymbolFill::Solid => (Some(color), None),
+        SymbolFill::Open => (None, Some(hairline)),
+        SymbolFill::Bar => (Some(bar), Some(hairline)),
+    }
+}
+
 /// A symbol of diameter `d` centred on (cx, cy), or nothing at all for [`Symbol::None`].
 ///
 /// The outline is given as offsets from the centre, so turning a graph on its side moves the
 /// symbol without stretching it.
-pub fn marker(symbol: Symbol, cx: f64, cy: f64, d: f64, fill: Color) -> Option<Item> {
+pub fn marker(symbol: Symbol, cx: f64, cy: f64, d: f64, paint: (Option<Color>, Option<Stroke>)) -> Option<Item> {
     let r = d / 2.0;
+    let (fill, stroke) = paint;
     match symbol {
         Symbol::None => return None,
-        Symbol::Circle => return Some(Item::Circle { cx, cy, r, fill: Some(fill), stroke: None }),
+        Symbol::Circle => return Some(Item::Circle { cx, cy, r, fill, stroke }),
         _ => {}
     }
     // Shapes are scaled so each covers about the same area as the circle of diameter `d`.
@@ -192,12 +210,12 @@ pub fn marker(symbol: Symbol, cx: f64, cy: f64, d: f64, fill: Color) -> Option<I
             }).collect()
         }
     };
-    Some(Item::Marker { cx, cy, points, fill: Some(fill), stroke: None })
+    Some(Item::Marker { cx, cy, points, fill, stroke })
 }
 
 const COS30: f64 = 0.866_025_403_784_438_6;
 
 /// An outlined shape (box plots, violins).
-pub fn outlined(points: Vec<(f64, f64)>, fill: Option<Color>, stroke: Stroke) -> Item {
-    Item::Polygon { points, fill, stroke: Some(stroke) }
+pub fn outlined(points: Vec<(f64, f64)>, fill: Option<Color>, stroke: Option<Stroke>) -> Item {
+    Item::Polygon { points, fill, stroke }
 }

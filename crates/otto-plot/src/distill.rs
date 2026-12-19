@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 
-use otto_core::{Center, Column, ColumnKind, DataTable, ErrorBars, GraphKind, GraphSpec, Summary, COMBINE_SEP};
+use otto_core::{Center, Column, ColumnKind, DataTable, ErrorBars, GraphKind, GraphSpec, Replicates, SpreadKind, Summary, COMBINE_SEP};
 use crate::describe::{describe, Descriptive};
 
 use crate::PlotError;
@@ -37,6 +37,48 @@ pub struct PlotPoint {
     /// Which replicate the value belongs to (index into `PlotData::replicates` when the
     /// graph names a replicate column; otherwise its order among the values at this X).
     pub replicate: usize,
+}
+
+/// A spread read from the table rather than worked out from replicates: one value per
+/// row of the source table, for graphs whose rows are already averages.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PrecomputedSpread {
+    /// Whether the column holds standard deviations or standard errors.
+    pub kind: SpreadKind,
+    /// The spread of each row (NaN where the row has none).
+    pub value: Vec<f64>,
+    /// How many replicates each row averages; 1 where no column says.
+    pub n: Vec<f64>,
+}
+
+impl PrecomputedSpread {
+    /// The descriptive statistics of one averaged row: its own value, its spread and the
+    /// rest worked back from them. `None` when the row has no usable spread.
+    fn stats(&self, row: usize, mean: f64) -> Option<Descriptive> {
+        let v = self.value.get(row).copied().filter(|v| v.is_finite() && *v >= 0.0)?;
+        let n = self.n.get(row).copied().filter(|n| n.is_finite() && *n >= 1.0).unwrap_or(1.0);
+        let sd = match self.kind {
+            SpreadKind::Sd => v,
+            SpreadKind::Sem => v * n.sqrt(),
+        };
+        let sem = sd / n.sqrt();
+        // A 95% interval needs at least two replicates to have been averaged.
+        let half = if n >= 2.0 { crate::describe::t_critical_95(n as usize - 1) * sem } else { f64::NAN };
+        Some(Descriptive {
+            n: n as usize,
+            mean,
+            sd,
+            sem,
+            median: mean,
+            // Quartiles and the range are properties of a sample, and the sample is gone.
+            q1: f64::NAN,
+            q3: f64::NAN,
+            min: f64::NAN,
+            max: f64::NAN,
+            ci95_low: mean - half,
+            ci95_high: mean + half,
+        })
+    }
 }
 
 /// Summary of the points sharing one X position and data set (one bar or one symbol).
@@ -85,6 +127,8 @@ pub struct PlotData {
     pub replicate_name: Option<String>,
     /// Replicate labels (values of that column).
     pub replicates: Vec<String>,
+    /// Error bars read from a column, for a table of averages rather than replicates.
+    pub spread: Option<PrecomputedSpread>,
     /// The parts of each data set, one value per `set_columns` entry.
     pub set_parts: Vec<Vec<String>>,
     pub points: Vec<PlotPoint>,
@@ -656,11 +700,39 @@ pub fn distill(spec: &GraphSpec, table: &DataTable) -> Result<PlotData, PlotErro
         focus_slots(&x_levels, &mut x_colors, spec);
     }
 
+    // A table of averages carries its spread in a column of its own instead of in the
+    // replicates it no longer has.
+    let spread = if spec.summary.replicates == Replicates::Precomputed && spec.spread.is_set() {
+        let name = spec.spread.column.as_deref().unwrap_or_default();
+        let col = table.require_column(name).map_err(|e| mapping(format!("SD / SEM column: {e}")))?;
+        if col.kind() != ColumnKind::Numeric {
+            return Err(mapping(format!(
+                "the SD / SEM column '{name}' is {}, and a spread has to be a number (numeric columns: {})",
+                col.kind().label().to_lowercase(),
+                names_of(table, Some(ColumnKind::Numeric))
+            )));
+        }
+        let value: Vec<f64> = (0..table.nrows).map(|r| col.number(r).unwrap_or(f64::NAN)).collect();
+        let n = match spec.spread.n.as_deref().filter(|c| !c.trim().is_empty()) {
+            Some(name) => {
+                let col = table.require_column(name).map_err(|e| mapping(format!("n column: {e}")))?;
+                if col.kind() != ColumnKind::Numeric {
+                    return Err(mapping(format!("the n column '{name}' is {}, and a count has to be a number", col.kind().label().to_lowercase())));
+                }
+                (0..table.nrows).map(|r| col.number(r).unwrap_or(f64::NAN)).collect()
+            }
+            None => vec![1.0; table.nrows],
+        };
+        Some(PrecomputedSpread { kind: spec.spread.kind, value, n })
+    } else {
+        None
+    };
+
     // Survival curves, volcano points and QQ points have no means or error bars.
     let groups = if matches!(kind, GraphKind::Survival | GraphKind::Volcano | GraphKind::Qq) {
         Vec::new()
     } else {
-        summarize(&points, spec.summary)
+        summarize(&points, spec.summary, spread.as_ref())
     };
     let x_title = spec.x_axis.title.clone().unwrap_or_else(|| match (&set_name, kind) {
         (_, k) if k.is_column_like() && xcols.is_empty() => String::new(),
@@ -716,6 +788,7 @@ pub fn distill(spec: &GraphSpec, table: &DataTable) -> Result<PlotData, PlotErro
         set_parts,
         replicate_name,
         replicates,
+        spread,
         points,
         unknowns,
         groups,
@@ -793,18 +866,21 @@ pub fn group_key(x: XValue) -> Option<GroupKey> {
 }
 
 /// One summary per (X position, data set), ordered by data set then X.
-fn summarize(points: &[PlotPoint], summary: Summary) -> Vec<GroupStats> {
+fn summarize(points: &[PlotPoint], summary: Summary, spread: Option<&PrecomputedSpread>) -> Vec<GroupStats> {
     // Grouped in one pass. Finding each group by scanning the groups so far and then
     // collecting its values by scanning every point was quadratic as soon as the X values
     // were mostly distinct, which is every XY graph of any size.
     let mut keys: Vec<(usize, XValue)> = Vec::new();
     let mut values: Vec<Vec<f64>> = Vec::new();
+    // The row each group's first value came from, for a spread read off the table.
+    let mut first_row: Vec<usize> = Vec::new();
     let mut at: HashMap<(usize, GroupKey), usize> = HashMap::new();
     for p in points {
         let Some(key) = group_key(p.x) else { continue };
         let i = *at.entry((p.set, key)).or_insert_with(|| {
             keys.push((p.set, p.x));
             values.push(Vec::new());
+            first_row.push(p.row);
             keys.len() - 1
         });
         values[i].push(p.y);
@@ -815,10 +891,17 @@ fn summarize(points: &[PlotPoint], summary: Summary) -> Vec<GroupStats> {
         .into_iter()
         .filter_map(|i| {
             let (set, x) = keys[i];
-            let stats = describe(&values[i])?;
+            let sample = describe(&values[i])?;
             let center = match summary.center {
-                Center::Mean => stats.mean,
-                Center::Median => stats.median,
+                Center::Mean => sample.mean,
+                Center::Median => sample.median,
+            };
+            // A table of averages has one row per position, and that row's own column
+            // says how far the error bars reach. Should two rows land in the same place,
+            // the bar is their mean and the first row's spread stands for both.
+            let stats = match spread {
+                Some(sp) => sp.stats(first_row[i], center).unwrap_or(sample),
+                None => sample,
             };
             let (low, high) = match summary.error {
                 ErrorBars::Sd => (center - stats.sd, center + stats.sd),

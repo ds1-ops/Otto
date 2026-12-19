@@ -753,3 +753,82 @@ fn column_graphs_vary_symbols_per_bar() {
     let data = otto_plot::distill::distill(g, e.project.table_by_id(&g.table_id).unwrap()).unwrap();
     assert_eq!(data.x_levels, vec!["A".to_string(), "B".into(), "C".into()]);
 }
+
+#[test]
+fn the_new_appearance_settings_round_trip_through_their_tools() {
+    let mut e = engine_with_data();
+    e.call("graph_create", json!({ "kind": "grouped_interleaved", "x": "Condition", "y": ["IL2"], "group": "Additive" })).unwrap();
+
+    e.call("graph_set_outline", json!({ "outline": false })).unwrap();
+    assert!(!e.project.graphs[0].outline);
+    e.call("graph_set_outline", json!({ "outline": true })).unwrap();
+    assert!(e.project.graphs[0].outline);
+
+    e.call("graph_set_axis", json!({ "axis": "y", "divisions": 3 })).unwrap();
+    assert_eq!(e.project.graphs[0].y_axis.divisions, Some(3));
+    // Out of reach is refused, and the graph keeps what it had.
+    assert!(e.call("graph_set_axis", json!({ "axis": "y", "divisions": 999 })).is_err());
+    assert_eq!(e.project.graphs[0].y_axis.divisions, Some(3));
+    e.call("graph_set_axis", json!({ "axis": "y", "divisions": otto_plot::ticks::MAX_DIVISIONS })).unwrap();
+    e.call("graph_set_axis", json!({ "axis": "y", "auto_ticks": true })).unwrap();
+    assert_eq!(e.project.graphs[0].y_axis.divisions, None);
+
+    e.call("graph_set_symbols", json!({ "fill": "open" })).unwrap();
+    assert_eq!(e.project.graphs[0].symbol_fill, otto_core::SymbolFill::Open);
+
+    // Dragging a value in a filter's list is the category order, which lives on the table.
+    let levels = e.project.tables[0].columns.iter().find(|c| c.name == "Condition").unwrap().levels();
+    let mut moved = levels.clone();
+    moved.rotate_left(1);
+    e.call("table_set_category_order", json!({ "column": "Condition", "levels": moved.clone() })).unwrap();
+    assert_eq!(e.project.tables[0].columns.iter().find(|c| c.name == "Condition").unwrap().levels(), moved);
+
+    // Every setting survives the trip to a final graph.
+    e.call("graph_set_outline", json!({ "outline": false })).unwrap();
+    let out = e.call("graph_finalize", json!({})).unwrap();
+    let f = e.project.graphs.iter().find(|g| out.message.contains(&g.id)).expect("the final graph");
+    assert!(!f.outline);
+    assert_eq!(f.symbol_fill, otto_core::SymbolFill::Open);
+
+    // The preview still draws, and the SVG groups its bars by colour.
+    e.call("graph_render_preview", json!({})).unwrap();
+    let p = temp_dir("appearance").join("g.svg");
+    e.call("graph_export_file", json!({ "path": p.display().to_string() })).unwrap();
+    let svg = std::fs::read_to_string(&p).unwrap();
+    assert!(svg.contains("<g id=\"bars\">"), "the bar layer keeps its group");
+    assert!(svg.contains("<g id=\"bars-"), "and each colour gets a subgroup:\n{svg}");
+}
+
+#[test]
+fn a_graph_of_averages_draws_its_spread_and_refuses_statistics() {
+    let mut e = Engine::new();
+    e.call(
+        "table_import_text",
+        json!({ "text": "Dose,Mean,SD,N\nLow,10,1,4\nMid,20,3,4\nHigh,30,2,4\n", "name": "Averages" }),
+    )
+    .unwrap();
+    e.call("graph_create", json!({ "kind": "column_bar", "x": "Dose", "y": ["Mean"] })).unwrap();
+    // The mode can be chosen before the column, which is the order the panel asks in;
+    // the graph draws without error bars and says what is still missing.
+    let out = e.call("graph_set_summary", json!({ "replicates": "precomputed" })).unwrap();
+    assert!(out.needs_attention.is_some_and(|w| w.contains("spread_column")), "it says where the spread has to come from");
+    assert!(e.call("graph_render_preview", json!({})).is_ok(), "and it still draws");
+    e.call("graph_set_summary", json!({ "replicates": "precomputed", "spread_column": "SD", "spread_kind": "sd", "n_column": "N" })).unwrap();
+    let g = &e.project.graphs[0];
+    assert_eq!(g.summary.replicates, otto_core::Replicates::Precomputed);
+    assert_eq!(g.spread.column.as_deref(), Some("SD"));
+    assert_eq!(g.spread.n.as_deref(), Some("N"));
+    assert!(e.call("graph_render_preview", json!({})).is_ok());
+
+    // The error bars come from the column, not from the single value in each group.
+    let csv = temp_dir("averages").join("long.csv");
+    e.call("graph_export_data", json!({ "path": csv.display().to_string(), "layout": "long" })).unwrap();
+    let text = std::fs::read_to_string(&csv).unwrap();
+    assert!(text.contains("Error low") && text.contains("Error high"), "the ends travel with the data:
+{text}");
+    assert!(text.contains(",9,11") || text.contains("9,11"), "an SD of 1 around 10 reaches 9 and 11:
+{text}");
+
+    let err = e.call("analysis_create_t_test", json!({ "set_a": "Low", "set_b": "Mid" })).unwrap_err().to_string();
+    assert!(err.contains("replicates"), "statistics are refused with a reason: {err}");
+}

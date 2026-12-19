@@ -54,6 +54,8 @@ pub enum Icon {
     PanelLeft,
     /// The settings panel, at the right edge.
     PanelRight,
+    /// The three lines of a drag handle.
+    Grip,
     Kind(GraphKind),
 }
 
@@ -72,6 +74,7 @@ impl Icon {
             Icon::Engine => icon_svg!(r#"<path d="M7 20V4h6a4 4 0 0 1 0 8H7"/><path d="m12 12 5 8"/>"#),
             Icon::Refresh => icon_svg!(r#"<path d="M20 11a8 8 0 1 0-1.6 5.6"/><path d="M20 4v7h-7"/>"#),
             Icon::PanelLeft => icon_svg!(r#"<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/>"#),
+            Icon::Grip => icon_svg!(r#"<path d="M4 8h16M4 12h16M4 16h16"/>"#),
             Icon::PanelRight => icon_svg!(r#"<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/>"#),
             Icon::Table => icon_svg!(r#"<rect x="3" y="4" width="18" height="16" rx="1"/><path d="M3 9h18M3 14h18M9 4v16M15 4v16"/>"#),
             Icon::Stats => icon_svg!(r#"<path d="M17 5H7l6 7-6 7h10"/>"#),

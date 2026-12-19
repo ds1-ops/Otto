@@ -134,6 +134,10 @@ impl RepSlots {
     }
 }
 
+/// Column names the error-bar ends of a graph of averages travel under.
+pub const ERROR_LOW: &str = "Error low";
+pub const ERROR_HIGH: &str = "Error high";
+
 fn long(data: &PlotData) -> TextTable {
     let with_rep = replicate_lines(data);
     let mut headers = vec!["Row".to_string()];
@@ -143,6 +147,13 @@ fn long(data: &PlotData) -> TextTable {
         headers.push(data.replicate_name.clone().unwrap_or_else(|| "Replicate".into()));
     }
     headers.push(data.y_name.clone());
+    // A graph of averages has no replicates to work an error bar back from, so the ends
+    // it was drawn with travel with the data.
+    let with_err = data.spread.is_some();
+    if with_err {
+        headers.push(ERROR_LOW.to_string());
+        headers.push(ERROR_HIGH.to_string());
+    }
     let rows = data
         .points
         .iter()
@@ -157,6 +168,11 @@ fn long(data: &PlotData) -> TextTable {
                 });
             }
             r.push(num(p.y));
+            if with_err {
+                let g = data.group_at(p.set, p.x);
+                r.push(g.map_or_else(String::new, |g| num(g.low)));
+                r.push(g.map_or_else(String::new, |g| num(g.high)));
+            }
             r
         })
         .collect();

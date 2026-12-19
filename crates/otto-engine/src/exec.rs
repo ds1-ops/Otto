@@ -713,6 +713,12 @@ impl Engine {
                 }
                 Ok(out)
             }
+            GraphSetOutline(a) => {
+                // Outlines are appearance: allowed on final graphs too.
+                let gi = self.graph_idx(&a.graph)?;
+                self.project.graphs[gi].outline = a.outline;
+                Ok(self.graph_outcome(gi, if a.outline { "Outlined" } else { "Outline taken off" }))
+            }
             GraphSetSummary(a) => {
                 let gi = self.quick_graph_idx(&a.graph, "bars, symbols and error bars")?;
                 let g = &mut self.project.graphs[gi];
@@ -739,8 +745,47 @@ impl Engine {
                     let gi = self.quick_graph_idx(&a.graph, "whiskers")?;
                     self.project.graphs[gi].whiskers = v;
                 }
+                // Where the error bars come from when the table holds averages.
+                for (given, numeric, slot) in [(a.spread_column.as_deref(), true, 0), (a.n_column.as_deref(), true, 1)] {
+                    let Some(given) = given else { continue };
+                    let column = match given.trim() {
+                        "" => None,
+                        name => {
+                            let t = self
+                                .project
+                                .table_by_id(&self.project.graphs[gi].table_id)
+                                .ok_or_else(|| EngineError::NotFound("graph table".into()))?;
+                            let name = Self::column_name(t, name)?;
+                            if numeric && t.require_column(&name)?.kind() != ColumnKind::Numeric {
+                                return Err(EngineError::Invalid(format!("\"{name}\" is not numeric; an SD, SEM or n has to be a number")));
+                            }
+                            Some(name)
+                        }
+                    };
+                    if slot == 0 {
+                        self.project.graphs[gi].spread.column = column;
+                    } else {
+                        self.project.graphs[gi].spread.n = column;
+                    }
+                }
+                if let Some(k) = a.spread_kind {
+                    self.project.graphs[gi].spread.kind = k;
+                }
+                // Choosing the mode and choosing the column are two steps in the panel,
+                // so a graph of averages with no spread column yet is a graph in the
+                // middle of being set up, not a mistake: it draws, without error bars,
+                // and says what is still missing.
+                let waiting = self.project.graphs[gi].summary.replicates == otto_core::Replicates::Precomputed
+                    && !self.project.graphs[gi].spread.is_set();
                 let gi = self.graph_idx(&a.graph)?;
-                Ok(self.graph_outcome(gi, "Updated"))
+                let mut out = self.graph_outcome(gi, "Updated");
+                if waiting {
+                    out.needs_attention = Some(
+                        "a graph of averages draws no error bars until it is told where its spread is: name the column                          the SD or SEM is in with spread_column, and the replicate count with n_column, so SEM and the                          95% CI can be worked out"
+                            .into(),
+                    );
+                }
+                Ok(out)
             }
             GraphSetSymbols(a) => {
                 // Symbols are appearance: allowed on final graphs too.
@@ -754,6 +799,9 @@ impl Engine {
                     .and_then(|t| otto_plot::distill::distill(g, t).ok())
                     .map_or(1, |d| if d.kind.is_column_like() { d.x_levels.len() } else { d.sets.len() });
                 let g = &mut self.project.graphs[gi];
+                if let Some(f) = a.fill {
+                    g.symbol_fill = f;
+                }
                 g.symbols = if a.vary {
                     (0..n.max(1)).map(|i| otto_core::SYMBOL_CYCLE[i % otto_core::SYMBOL_CYCLE.len()]).collect()
                 } else {
@@ -855,6 +903,15 @@ impl Engine {
                 }
                 if let Some(n) = a.numbers {
                     axis.numbers = n;
+                }
+                if a.auto_ticks {
+                    axis.divisions = None;
+                }
+                if let Some(d) = a.divisions {
+                    if d > otto_plot::ticks::MAX_DIVISIONS {
+                        return Err(EngineError::Invalid(format!("at most {} labels between an axis's ends", otto_plot::ticks::MAX_DIVISIONS)));
+                    }
+                    axis.divisions = Some(d);
                 }
                 if axis.scale.is_log() && axis.min.is_some_and(|v| v <= 0.0) {
                     return Err(EngineError::Invalid("a logarithmic axis cannot start at zero or below".into()));
@@ -1590,6 +1647,12 @@ impl Engine {
             };
             return Err(EngineError::Invalid(format!("\"{}\" is {}; {what}", g.name, g.kind.shape().graph_name())));
         }
+        if g.summary.replicates == otto_core::Replicates::Precomputed {
+            return Err(EngineError::Invalid(format!(
+                "\"{}\" plots values that were averaged before they reached Otto, with their spread read from a column.                  Statistics need the replicates themselves: plot the raw values, one row each, and the tests can run on them.",
+                g.name
+            )));
+        }
         if g.is_final() {
             return Ok(None);
         }
@@ -1684,9 +1747,12 @@ impl Engine {
         g.whiskers = quick.whiskers;
         g.palette = quick.palette;
         g.highlight = quick.highlight;
+        g.outline = quick.outline;
+        g.symbol_fill = quick.symbol_fill;
         g.focus = quick.focus.clone();
         g.volcano = quick.volcano.clone();
         g.replicate_by = quick.replicate_by.clone();
+        g.spread = quick.spread.clone();
         g.x_axis.min = quick.x_axis.min;
         g.x_axis.max = quick.x_axis.max;
         g.x_axis.scale = quick.x_axis.scale;

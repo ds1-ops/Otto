@@ -3,7 +3,7 @@
 
 use std::fmt::Write;
 
-use otto_core::{AxisNumbers, AxisScale, Center, DataLayout, ErrorBars, GraphKind, GraphSpec, Replicates, Symbol, Whiskers, COMBINE_SEP};
+use otto_core::{AxisNumbers, AxisScale, Center, DataLayout, ErrorBars, GraphKind, GraphSpec, Replicates, Symbol, SymbolFill, Whiskers, COMBINE_SEP};
 
 use crate::data_export;
 use crate::distill::PlotData;
@@ -106,7 +106,7 @@ x,value
     let x_aes = if donut { "2" } else { "1" };
     let mut chain = vec![
         format!("ggplot(slices, aes(x = {x_aes}, y = value, fill = x))"),
-        "geom_col(width = 1, colour = \"black\", linewidth = lw)".to_string(),
+        format!("geom_col(width = 1, colour = {}, linewidth = lw)", r_edge(spec)),
         // direction = 1 runs clockwise from twelve o'clock, as Otto draws it.
         "coord_polar(theta = \"y\", start = 0, direction = 1)".to_string(),
     ];
@@ -176,6 +176,15 @@ fn csv_field(s: &str) -> String {
 }
 
 /// Quotes a string as an R string literal.
+/// The outline colour of a filled shape, as R writes it: black, or none at all.
+fn r_edge(spec: &GraphSpec) -> &'static str {
+    if spec.outline {
+        "\"black\""
+    } else {
+        "NA"
+    }
+}
+
 fn q(s: &str) -> String {
     format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
 }
@@ -205,6 +214,14 @@ fn r_colors(names: &[String], color: impl Fn(usize) -> String) -> String {
 }
 
 pub fn generate(spec: &GraphSpec, data: &PlotData, scene: &Scene, brackets: &[crate::draw::Bracket]) -> String {
+    let edge = r_edge(spec);
+    // Open and bar-coloured symbols are drawn with ggplot's outlined shape family.
+    let dot = |inherits_fill: bool| -> String {
+        match r_shape(Symbol::Circle, spec.symbol_fill) {
+            Some(code) => format!("shape = {code}{}", r_point_fill(spec.symbol_fill, inherits_fill)),
+            None => "shape = 16".to_string(),
+        }
+    };
     if data.kind == GraphKind::Heatmap {
         return heatmap(spec, data, scene);
     }
@@ -272,9 +289,25 @@ pub fn generate(spec: &GraphSpec, data: &PlotData, scene: &Scene, brackets: &[cr
     let _ = writeln!(r, "\n# Bar height / symbol = {center_fun}; error bars = {}.", data.summary.error.label());
     let _ = writeln!(r, "otto_summary <- function(y) {{\n  m <- {center_fun}(y)\n  data.frame(y = m, ymin = {err})\n}}");
     let _ = writeln!(r, "lw <- 1 / (.pt * 72 / 96)  # 1 pt line width in ggplot2 units");
+    let _ = writeln!(r, "ew <- {} / (.pt * 72 / 96)  # {} pt error bars", r_num(theme.error_width), r_num(theme.error_width));
     let _ = writeln!(r, "pt_size <- {} / .pt       # {} pt symbol diameter\n", r_num(theme.marker_size), r_num(theme.marker_size));
 
     let has_err = data.summary.error != ErrorBars::None;
+    // A graph whose rows are already averages has no replicates for R to work a spread back
+    // from: the ends Otto drew travel with the data, one row per point, and there are no
+    // individual values to scatter over the bars.
+    let precomputed = data.spread.is_some();
+    let errorbar = |extra: &str| -> String {
+        if precomputed {
+            format!(
+                "geom_errorbar(aes(ymin = {}, ymax = {}), {extra})",
+                bt(data_export::ERROR_LOW),
+                bt(data_export::ERROR_HIGH)
+            )
+        } else {
+            format!("stat_summary(fun.data = otto_summary, geom = \"errorbar\", {extra})")
+        }
+    };
     let aes_set = set_col.as_deref().map(bt);
     let mut layers: Vec<String> = Vec::new();
     let mut scales: Vec<String> = Vec::new();
@@ -292,16 +325,17 @@ pub fn generate(spec: &GraphSpec, data: &PlotData, scene: &Scene, brackets: &[cr
         GraphKind::ColumnBar => {
             let _ = writeln!(r, "p <- ggplot(df, aes(x = {}, y = {}))", bt(&x_col), bt(&y_col));
             layers.push(format!(
-                "stat_summary(aes(fill = {}), fun = {center_fun}, geom = \"col\", width = {}, colour = \"black\", linewidth = lw)",
+                "stat_summary(aes(fill = {}), fun = {center_fun}, geom = \"col\", width = {}, colour = {edge}, linewidth = lw)",
                 bt(&x_col),
                 r_num(theme.bar_frac)
             ));
-            layers.push("geom_beeswarm(size = pt_size, shape = 16, cex = 2.5)".into());
+            let inherit = spec.symbol_fill == SymbolFill::Bar;
+            let aes = if inherit { format!("aes(fill = {}), ", bt(&x_col)) } else { String::new() };
+            if !precomputed {
+                layers.push(format!("geom_beeswarm({aes}size = pt_size, {}, cex = 2.5)", dot(inherit)));
+            }
             if has_err {
-                layers.push(format!(
-                    "stat_summary(fun.data = otto_summary, geom = \"errorbar\", width = {}, linewidth = lw)",
-                    r_num(theme.bar_frac * theme.cap_frac)
-                ));
+                layers.push(errorbar(&format!("width = {}, linewidth = ew", r_num(theme.bar_frac * theme.cap_frac))));
             }
             scales.push(format!("scale_fill_manual(values = {})", r_colors(&data.x_levels, |i| bar_color(spec.palette, data.x_color(i)).hex())));
         }
@@ -312,15 +346,14 @@ pub fn generate(spec: &GraphSpec, data: &PlotData, scene: &Scene, brackets: &[cr
             let _ = writeln!(r, "dodge <- position_dodge(width = {})", r_num(theme.cluster_frac));
             let _ = writeln!(r, "p <- ggplot(df, aes(x = {}, y = {}, fill = {set}, group = {set}))", bt(&x_col), bt(&y_col));
             layers.push(format!(
-                "stat_summary(fun = {center_fun}, geom = \"col\", position = dodge, width = {}, colour = \"black\", linewidth = lw)",
+                "stat_summary(fun = {center_fun}, geom = \"col\", position = dodge, width = {}, colour = {edge}, linewidth = lw)",
                 r_num(theme.cluster_frac)
             ));
-            layers.push(format!("geom_beeswarm(dodge.width = {}, size = pt_size, shape = 16, cex = 2.5)", r_num(theme.cluster_frac)));
+            if !precomputed {
+                layers.push(format!("geom_beeswarm(dodge.width = {}, size = pt_size, {}, cex = 2.5)", r_num(theme.cluster_frac), dot(true)));
+            }
             if has_err {
-                layers.push(format!(
-                    "stat_summary(fun.data = otto_summary, geom = \"errorbar\", position = dodge, width = {}, linewidth = lw)",
-                    r_num(bw * theme.cap_frac)
-                ));
+                layers.push(errorbar(&format!("position = dodge, width = {}, linewidth = ew", r_num(bw * theme.cap_frac))));
             }
             scales.push(format!("scale_fill_manual(values = {})", r_colors(&data.sets, |i| bar_color(spec.palette, data.set_color(i)).hex())));
         }
@@ -351,7 +384,7 @@ pub fn generate(spec: &GraphSpec, data: &PlotData, scene: &Scene, brackets: &[cr
             let _ = writeln!(r, "p <- ggplot(agg, aes(x = {}, y = {}, fill = {set}))", bt(&x_col), bt(&y_col));
             // reverse = TRUE puts the first data set at the foot of the bar, as Otto draws it.
             layers.push(format!(
-                "geom_col(position = position_stack(reverse = TRUE), width = {}, colour = \"black\", linewidth = lw)",
+                "geom_col(position = position_stack(reverse = TRUE), width = {}, colour = {edge}, linewidth = lw)",
                 r_num(theme.bar_frac)
             ));
             scales.push(format!("scale_fill_manual(values = {})", r_colors(&data.sets, |i| bar_color(spec.palette, data.set_color(i)).hex())));
@@ -381,11 +414,13 @@ pub fn generate(spec: &GraphSpec, data: &PlotData, scene: &Scene, brackets: &[cr
             }
             let _ = writeln!(r, "p <- ggplot(df, aes(x = {}, y = {}, fill = {fill}))", bt(&x_col), bt(&y_col));
             layers.push(format!(
-                "stat_summary(fun = {center_fun}, geom = \"col\", width = 0.8, colour = \"black\", linewidth = lw)"
+                "stat_summary(fun = {center_fun}, geom = \"col\", width = 0.8, colour = {edge}, linewidth = lw)"
             ));
-            layers.push("geom_beeswarm(size = pt_size, shape = 16, cex = 2.5)".into());
+            if !precomputed {
+                layers.push(format!("geom_beeswarm(size = pt_size, {}, cex = 2.5)", dot(true)));
+            }
             if has_err {
-                layers.push("stat_summary(fun.data = otto_summary, geom = \"errorbar\", width = 0.4, linewidth = lw)".into());
+                layers.push(errorbar("width = 0.4, linewidth = ew"));
             }
             scales.push(format!("scale_fill_manual(values = {})", r_colors(&data.sets, |i| bar_color(spec.palette, data.set_color(i)).hex())));
             if let Some(s) = &set_col {
@@ -406,7 +441,7 @@ pub fn generate(spec: &GraphSpec, data: &PlotData, scene: &Scene, brackets: &[cr
                 };
                 layers.push(geom.replace("{w}", &r_num(theme.bar_frac)));
             } else {
-                layers.push(format!("geom_violin(width = {}, linewidth = lw, trim = TRUE)", r_num(theme.bar_frac)));
+                layers.push(format!("geom_violin(width = {}, colour = {edge}, linewidth = lw, trim = TRUE)", r_num(theme.bar_frac)));
                 // A slim black quartile bar with a white median dot, as Otto draws it.
                 layers.push(format!(
                     "geom_boxplot(width = {}, linewidth = 0, fill = \"black\", outlier.shape = NA, coef = 0)",
@@ -414,8 +449,8 @@ pub fn generate(spec: &GraphSpec, data: &PlotData, scene: &Scene, brackets: &[cr
                 ));
                 layers.push("stat_summary(fun = median, geom = \"point\", color = \"white\", size = pt_size * 0.8)".into());
             }
-            if data.summary.replicates == Replicates::Individual {
-                layers.push("geom_beeswarm(size = pt_size, shape = 16, cex = 2.5)".into());
+            if data.summary.replicates == Replicates::Individual && !precomputed {
+                layers.push(format!("geom_beeswarm(size = pt_size, {}, cex = 2.5)", dot(true)));
             }
             scales.push(format!("scale_fill_manual(values = {})", r_colors(&data.x_levels, |i| bar_color(spec.palette, data.x_color(i)).hex())));
         }
@@ -431,10 +466,10 @@ pub fn generate(spec: &GraphSpec, data: &PlotData, scene: &Scene, brackets: &[cr
                 r_num(-o.fc_cutoff),
                 r_num(o.fc_cutoff)
             ));
-            layers.push("geom_point(size = pt_size, shape = 16)".into());
+            layers.push(format!("geom_point(size = pt_size, {})", dot(false)));
             scales.push(format!("scale_colour_manual(values = {})", r_colors(&data.sets, |i| volcano_color(spec.palette, data.set_color(i)).hex())));
             let (xlo, xhi) = x_range_from_data(data, spec, scene);
-            let xt = axis_ticks(xlo, xhi, target_intervals(scene.plot.width), Some(xlo), Some(xhi));
+            let xt = axis_ticks(xlo, xhi, target_intervals(scene.plot.width), Some(xlo), Some(xhi)).divided(spec.x_axis.divisions);
             scales.push(continuous_scale("x", &xt.ticks, spec.x_axis.scale, &r_labels(&xt, spec.x_axis.numbers)));
         }
         GraphKind::Qq => {
@@ -444,7 +479,7 @@ pub fn generate(spec: &GraphSpec, data: &PlotData, scene: &Scene, brackets: &[cr
             // The reference line is the robust quartile line Otto draws.
             let _ = writeln!(r, "# The line runs through the first and third quartiles of each data set.");
             layers.push(format!("stat_qq_line(aes(sample = {}), linewidth = lw * 0.75{fixed})", bt(&y_col)));
-            layers.push(format!("geom_point(size = pt_size, shape = 16{fixed})"));
+            layers.push(format!("geom_point(size = pt_size, {}{fixed})", dot(false)));
             if multi {
                 scales.push(format!(
                     "scale_colour_manual(values = {})",
@@ -452,7 +487,7 @@ pub fn generate(spec: &GraphSpec, data: &PlotData, scene: &Scene, brackets: &[cr
                 ));
             }
             let (xlo, xhi) = x_range_from_data(data, spec, scene);
-            let xt = axis_ticks(xlo, xhi, target_intervals(scene.plot.width), Some(xlo), Some(xhi));
+            let xt = axis_ticks(xlo, xhi, target_intervals(scene.plot.width), Some(xlo), Some(xhi)).divided(spec.x_axis.divisions);
             scales.push(continuous_scale("x", &xt.ticks, AxisScale::Linear, &r_labels(&xt, spec.x_axis.numbers)));
         }
         // Heatmaps have their own script (see `heatmap` above).
@@ -487,7 +522,7 @@ pub fn generate(spec: &GraphSpec, data: &PlotData, scene: &Scene, brackets: &[cr
                 ));
             }
             let (xlo, xhi) = x_range_from_data(data, spec, scene);
-            let xt = axis_ticks(xlo, xhi, target_intervals(scene.plot.width), Some(xlo), Some(xhi));
+            let xt = axis_ticks(xlo, xhi, target_intervals(scene.plot.width), Some(xlo), Some(xhi)).divided(spec.x_axis.divisions);
             scales.push(format!("scale_x_continuous(breaks = {}, expand = expansion(0))", r_vec_num(&xt.ticks)));
         }
         GraphKind::XyPoints | GraphKind::XyPointsLine | GraphKind::XyLine | GraphKind::XyScatter => {
@@ -510,27 +545,22 @@ pub fn generate(spec: &GraphSpec, data: &PlotData, scene: &Scene, brackets: &[cr
                     layers.push(format!("stat_summary(fun = {center_fun}, geom = \"line\", linewidth = lw{fixed})"));
                 }
             }
-            let shape = r_shape(spec.symbol(0));
+            let shape = r_shape(spec.symbol(0), spec.symbol_fill);
+            let point_fill = r_point_fill(spec.symbol_fill, false);
             if individual {
                 if let (true, Some(shape)) = (kind != GraphKind::XyLine, shape) {
-                    layers.push(format!("geom_point(size = pt_size, shape = {shape}{fixed})"));
+                    layers.push(format!("geom_point(size = pt_size, shape = {shape}{point_fill}{fixed})"));
                 }
             } else if kind == GraphKind::XyLine {
                 if has_err {
-                    layers.push(format!(
-                        "stat_summary(fun.data = otto_summary, geom = \"errorbar\", width = {}, linewidth = lw{fixed})",
-                        r_num(cap_data)
-                    ));
+                    layers.push(errorbar(&format!("width = {}, linewidth = ew{fixed}", r_num(cap_data))));
                 }
             } else {
                 if has_err {
-                    layers.push(format!(
-                        "stat_summary(fun.data = otto_summary, geom = \"errorbar\", width = {}, linewidth = lw{fixed})",
-                        r_num(cap_data)
-                    ));
+                    layers.push(errorbar(&format!("width = {}, linewidth = ew{fixed}", r_num(cap_data))));
                 }
                 if let Some(shape) = shape {
-                    layers.push(format!("stat_summary(fun = {center_fun}, geom = \"point\", size = pt_size, shape = {shape}{fixed})"));
+                    layers.push(format!("stat_summary(fun = {center_fun}, geom = \"point\", size = pt_size, shape = {shape}{point_fill}{fixed})"));
                 }
             }
             if multi {
@@ -539,7 +569,7 @@ pub fn generate(spec: &GraphSpec, data: &PlotData, scene: &Scene, brackets: &[cr
                     r_colors(&data.sets, |i| mark_color(spec.palette, data.set_color(i), data.sets.len()).hex())
                 ));
             }
-            let xt = crate::draw::x_axis_ticks(data, spec, &theme).unwrap_or_else(|| axis_ticks(xlo, xhi, target_intervals(scene.plot.width), Some(xlo), Some(xhi)));
+            let xt = crate::draw::x_axis_ticks(data, spec, &theme).unwrap_or_else(|| axis_ticks(xlo, xhi, target_intervals(scene.plot.width), Some(xlo), Some(xhi)).divided(spec.x_axis.divisions));
             scales.push(continuous_scale("x", &xt.ticks, spec.x_axis.scale, &r_labels(&xt, spec.x_axis.numbers)));
         }
     }
@@ -708,18 +738,41 @@ fn r_labels(t: &AxisTicks, numbers: AxisNumbers) -> Vec<String> {
     }
 }
 
-/// ggplot2's `shape` code for an Otto symbol (all of them filled), or nothing when the
-/// symbols are off, in which case the point layer is left out altogether.
-fn r_shape(sym: Symbol) -> Option<u8> {
+/// ggplot2's `shape` code for an Otto symbol, or nothing when the symbols are off, in
+/// which case the point layer is left out altogether. A symbol that is open or filled with
+/// its bar's colour needs the 21-25 family, the shapes that have an outline of their own.
+fn r_shape(sym: Symbol, fill: SymbolFill) -> Option<u8> {
+    if fill == SymbolFill::Solid {
+        return Some(match sym {
+            Symbol::Circle => 16,
+            Symbol::Square => 15,
+            Symbol::TriangleUp => 17,
+            Symbol::TriangleDown => 25,
+            Symbol::Diamond => 18,
+            Symbol::Hexagon => 19,
+            Symbol::None => return None,
+        });
+    }
     Some(match sym {
-        Symbol::Circle => 16,
-        Symbol::Square => 15,
-        Symbol::TriangleUp => 17,
+        Symbol::Circle | Symbol::Hexagon => 21,
+        Symbol::Square => 22,
+        Symbol::TriangleUp => 24,
         Symbol::TriangleDown => 25,
-        Symbol::Diamond => 18,
-        Symbol::Hexagon => 19,
+        Symbol::Diamond => 23,
         Symbol::None => return None,
     })
+}
+
+/// What an outlined symbol needs on top of its shape: a hollow one takes no fill, and one
+/// that is to match its bar takes the layer's own fill mapping where there is one (the bar
+/// graphs all have it) and the page otherwise.
+fn r_point_fill(fill: SymbolFill, inherits_fill: bool) -> &'static str {
+    match fill {
+        SymbolFill::Solid => "",
+        SymbolFill::Open => ", fill = NA, stroke = lw / 2",
+        SymbolFill::Bar if inherits_fill => ", stroke = lw / 2",
+        SymbolFill::Bar => ", fill = \"white\", stroke = lw / 2",
+    }
 }
 
 fn scene_has_rotated_x(scene: &Scene) -> bool {

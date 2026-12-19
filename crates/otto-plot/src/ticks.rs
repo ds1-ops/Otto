@@ -20,10 +20,33 @@ pub struct AxisTicks {
     pub numbers: AxisNumbers,
 }
 
+/// The most labels Otto will put between an axis's two ends.
+pub const MAX_DIVISIONS: usize = 20;
+
 impl AxisTicks {
     /// The same ticks written in another number format.
     pub fn numbered(mut self, numbers: AxisNumbers) -> Self {
         self.numbers = numbers;
+        self
+    }
+
+    /// Re-spaces the labelled ticks evenly, with `n` of them between the two ends: 1 turns
+    /// 0..10 into 0, 5, 10 and 2 into 0, 3.333, 6.667, 10. The ends stay where the
+    /// automatic range (or the fixed limits) put them; only how finely the axis is
+    /// labelled changes. `None` leaves the nice 1/2/5 x 10^n steps alone.
+    pub fn divided(mut self, divisions: Option<usize>) -> Self {
+        let Some(n) = divisions else { return self };
+        let steps = n.min(MAX_DIVISIONS) + 1;
+        let step = (self.max - self.min) / steps as f64;
+        if !step.is_finite() || step <= 0.0 {
+            return self;
+        }
+        // The ends are in scale units (log of the data on a log axis); the ticks are
+        // values, so an even walk between the ends is a walk the axis draws evenly.
+        self.ticks = (0..=steps).map(|k| self.scale.inverse(self.min + k as f64 * step)).collect();
+        self.minors.clear();
+        self.step = step;
+        self.decimals = even_decimals(&self.ticks, step);
         self
     }
 
@@ -139,6 +162,16 @@ fn group_thousands(label: &str) -> String {
         out.push(c);
     }
     format!("{sign}{out}{rest}")
+}
+
+/// Enough decimals to write evenly spaced ticks truthfully: a third of the way up an axis
+/// is 3.333, not 3. The fewest that keep every label within a thousandth of a step of the
+/// value it stands for.
+fn even_decimals(ticks: &[f64], step: f64) -> usize {
+    let tol = step.abs() * 1e-3;
+    (0..=9)
+        .find(|&d| ticks.iter().all(|&v| format_tick(v, d).parse::<f64>().is_ok_and(|x| (x - v).abs() <= tol)))
+        .unwrap_or(9)
 }
 
 pub fn nice_step(range: f64, target: usize) -> f64 {
@@ -313,6 +346,31 @@ mod tests {
         // A half-decade value keeps its digits under "power of 10".
         assert_eq!(scientific_label(1500.0, true), "1.5×10³");
         assert_eq!(scientific_label(-0.25, false), "-2.5×10⁻¹");
+    }
+
+    #[test]
+    fn evenly_divided_axes() {
+        // The ends stay; the labels in between are evenly spaced, however they divide.
+        let t = axis_ticks(0.0, 10.0, 4, None, None).divided(Some(1));
+        assert_eq!(t.labels(), vec!["0", "5", "10"]);
+        // Every label carries the same decimals, as the automatic steps do.
+        let t = axis_ticks(0.0, 10.0, 4, None, None).divided(Some(2));
+        assert_eq!(t.labels(), vec!["0.000", "3.333", "6.667", "10.000"]);
+        let t = axis_ticks(0.0, 10.0, 4, None, None).divided(Some(3));
+        assert_eq!(t.labels(), vec!["0.0", "2.5", "5.0", "7.5", "10.0"]);
+        // Nothing between the ends at all.
+        let t = axis_ticks(0.0, 10.0, 4, None, None).divided(Some(0));
+        assert_eq!(t.labels(), vec!["0", "10"]);
+        // None leaves the automatic nice steps alone.
+        let auto = axis_ticks(0.0, 10.0, 3, None, None);
+        assert_eq!(auto.clone().divided(None), auto);
+        // Fixed limits divide just the same.
+        let t = axis_ticks(0.0, 10.0, 4, Some(0.0), Some(20.0)).divided(Some(3));
+        assert_eq!(t.labels(), vec!["0", "5", "10", "15", "20"]);
+        // On a log axis the walk is even in log space, so the labels are powers apart.
+        let t = scaled_ticks(1.0, 1000.0, 4, None, None, AxisScale::Log10).divided(Some(2));
+        assert_eq!(t.labels(), vec!["1", "10", "100", "1000"]);
+        assert!(t.minors.is_empty());
     }
 
     #[test]

@@ -316,7 +316,7 @@ pub enum ErrorBars {
     None,
 }
 
-/// XY graphs: how replicate Y values at the same X are drawn.
+/// How replicate Y values at the same X are drawn.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Replicates {
@@ -325,6 +325,52 @@ pub enum Replicates {
     Summary,
     /// Every replicate as its own symbol.
     Individual,
+    /// There are no replicates in the table: each row is already an average, and its
+    /// spread is in a column of its own. Otto reads the error bars from that column
+    /// instead of working them out, and the statistics, which need the replicates
+    /// themselves, are refused.
+    Precomputed,
+}
+
+/// What a precomputed spread column holds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SpreadKind {
+    /// Standard deviation.
+    #[default]
+    Sd,
+    /// Standard error of the mean. Turning it into an SD, and into a 95% CI, needs n.
+    Sem,
+}
+
+simple_display!(SpreadKind { Sd => "SD", Sem => "SEM" });
+
+/// The columns a graph reads its error bars from when the table holds averages rather
+/// than replicates.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SpreadColumns {
+    /// The column holding the spread of each row, an SD or an SEM.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub column: Option<String>,
+    /// Which of the two it is.
+    #[serde(default)]
+    pub kind: SpreadKind,
+    /// The column holding how many replicates each average is of. Without it n is 1, so
+    /// SEM and SD are the same number and there is no 95% confidence interval.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub n: Option<String>,
+}
+
+impl SpreadColumns {
+    /// Whether a spread column has actually been named.
+    pub fn is_set(&self) -> bool {
+        self.column.as_ref().is_some_and(|c| !c.trim().is_empty())
+    }
+
+    /// Nothing named at all, so nothing worth writing to the project file.
+    pub fn is_empty(&self) -> bool {
+        *self == SpreadColumns::default()
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
@@ -353,7 +399,11 @@ pub(crate) use simple_display;
 
 simple_display!(Center { Mean => "Mean", Median => "Median" });
 simple_display!(ErrorBars { Sd => "SD", Sem => "SEM", Ci95 => "95% CI", Range => "Range", None => "None" });
-simple_display!(Replicates { Summary => "Mean ± error", Individual => "Each replicate" });
+simple_display!(Replicates {
+    Summary => "Mean ± error",
+    Individual => "Each replicate",
+    Precomputed => "One average per row + SD / SEM column",
+});
 
 /// Color scale of a heatmap.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
@@ -471,6 +521,27 @@ simple_display!(Symbol {
     Diamond => "Diamond",
     Hexagon => "Hexagon",
     None => "None",
+});
+
+/// How a symbol is painted. The shape is chosen separately, so an open triangle and a
+/// filled one are the same `Symbol` in two fills.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SymbolFill {
+    /// Filled through, no outline: Prism's default and Otto's.
+    #[default]
+    Solid,
+    /// Hollow: no fill and a hairline outline, which keeps a crowded graph readable.
+    Open,
+    /// Filled with the colour of the bar the symbol sits on, with a hairline outline, so
+    /// the points read as part of their bar rather than against it.
+    Bar,
+}
+
+simple_display!(SymbolFill {
+    Solid => "Filled",
+    Open => "Open",
+    Bar => "Bar color",
 });
 
 /// The order symbols are handed out in when a graph varies them per data set. `None` is not
@@ -630,6 +701,11 @@ pub struct AxisSpec {
     /// How the tick labels are written (plain numbers by default).
     #[serde(default, skip_serializing_if = "crate::spec::is_plain_numbers")]
     pub numbers: AxisNumbers,
+    /// How many labels sit between the axis's two ends: 0 is the ends alone, 1 reads
+    /// 0, 5, 10 on an axis of 0 to 10, 2 reads 0, 3.333, 6.667, 10, and 3 reads
+    /// 0, 2.5, 5, 7.5, 10. `None` lets Otto pick a nice step from the axis's length.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub divisions: Option<usize>,
 }
 
 pub(crate) fn is_linear(s: &AxisScale) -> bool {
@@ -642,6 +718,10 @@ pub(crate) fn is_plain_numbers(n: &AxisNumbers) -> bool {
 
 pub(crate) fn is_not_set(b: &bool) -> bool {
     !*b
+}
+
+pub(crate) fn is_solid(f: &SymbolFill) -> bool {
+    *f == SymbolFill::Solid
 }
 
 /// Keeps only the rows that pass on `column`: for a categorical or text column, those
@@ -785,15 +865,26 @@ pub struct GraphSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replicate_by: Option<String>,
     /// Heatmaps: colour scale, normalisation and cell values.
+    /// Where the error bars come from when `summary.replicates` is `precomputed`.
+    #[serde(default, skip_serializing_if = "SpreadColumns::is_empty")]
+    pub spread: SpreadColumns,
     #[serde(default)]
     pub heatmap: HeatmapOptions,
     /// Symbol shape per data set; empty (the default) draws circles everywhere.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub symbols: Vec<Symbol>,
+    /// How those symbols are painted: filled through, open, or filled with the bar's color.
+    #[serde(default, skip_serializing_if = "is_solid")]
+    pub symbol_fill: SymbolFill,
     /// Bars running left to right, categories down the side. Only bar, box and violin
     /// graphs can be turned on their side; everything else ignores it.
     #[serde(default)]
     pub horizontal: bool,
+    /// Draw the thin black outline around every filled shape: bars and stacked segments,
+    /// box and violin bodies, pie slices and the legend swatches that stand for them.
+    /// On by default, as Prism draws them; off leaves the fills to speak for themselves.
+    #[serde(default = "yes")]
+    pub outline: bool,
     /// Box plots: what the whiskers span.
     #[serde(default)]
     pub whiskers: Whiskers,
@@ -853,9 +944,12 @@ impl GraphSpec {
             highlight: false,
             show_legend: true,
             replicate_by: None,
+            spread: SpreadColumns::default(),
             heatmap: HeatmapOptions::default(),
             symbols: Vec::new(),
+            symbol_fill: SymbolFill::default(),
             horizontal: false,
+            outline: true,
             whiskers: Whiskers::default(),
             volcano: VolcanoOptions::default(),
             locked: None,
@@ -869,6 +963,8 @@ impl GraphSpec {
         cols.extend(self.group.iter().map(String::as_str));
         cols.extend(self.filters.iter().map(|f| f.column.as_str()));
         cols.extend(self.replicate_by.as_deref());
+        cols.extend(self.spread.column.as_deref());
+        cols.extend(self.spread.n.as_deref());
         cols.extend(self.volcano.label.as_deref());
         cols
     }
@@ -884,6 +980,8 @@ impl GraphSpec {
         self.group.iter_mut().for_each(fix);
         self.filters.iter_mut().for_each(|f| fix(&mut f.column));
         self.replicate_by.iter_mut().for_each(fix);
+        self.spread.column.iter_mut().for_each(fix);
+        self.spread.n.iter_mut().for_each(fix);
         self.volcano.label.iter_mut().for_each(fix);
     }
 }

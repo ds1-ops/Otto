@@ -15,7 +15,7 @@ use otto_core::analysis::{
 };
 use otto_core::analysis::{NormalitySpec, OutlierMethod, OutlierSpec};
 use otto_core::import::ImportOptions;
-use otto_core::{AxisNumbers, AxisScale, Symbol, Whiskers};
+use otto_core::{AxisNumbers, AxisScale, SpreadKind, Symbol, SymbolFill, Whiskers};
 use otto_core::{Center, ColumnKind, DataLayout, ErrorBars, ExportFormat, Filter, Format, GraphKind, HeatNormalize, HeatScale, OneOrMany, Palette, Replicates};
 
 use crate::EngineError;
@@ -586,6 +586,16 @@ pub struct GraphOrientationArgs {
     pub horizontal: bool,
 }
 
+/// Whether filled shapes carry their outline.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GraphOutlineArgs {
+    #[serde(default)]
+    pub graph: Option<String>,
+    /// True draws the black outline around bars, boxes, violins and pie slices, false leaves them unoutlined.
+    pub outline: bool,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct GraphSummaryArgs {
@@ -604,6 +614,15 @@ pub struct GraphSummaryArgs {
     /// Box plots: what the whiskers span (tukey, min_max or pct10_to_90).
     #[serde(default)]
     pub whiskers: Option<Whiskers>,
+    /// With replicates = precomputed: the numeric column holding each row's spread. "" clears it.
+    #[serde(default)]
+    pub spread_column: Option<String>,
+    /// Whether that column holds sd (the default) or sem.
+    #[serde(default)]
+    pub spread_kind: Option<SpreadKind>,
+    /// With replicates = precomputed: the numeric column holding how many replicates each row averages. Without it n is 1, so SEM equals SD and there is no 95% CI. "" clears it.
+    #[serde(default)]
+    pub n_column: Option<String>,
 }
 
 /// Heatmap appearance: only the fields given change.
@@ -657,6 +676,12 @@ pub struct GraphAxisArgs {
     /// How the tick labels are written: plain (default), grouped (1 000), scientific (1.5x10^3), power10 (10^3) or log_value (the exponent: 0, 1, 2 for 1, 10, 100).
     #[serde(default)]
     pub numbers: Option<AxisNumbers>,
+    /// How many labels sit between the axis's two ends (0-20): 0 = the ends alone, 1 = 0/5/10 on an axis of 0 to 10, 2 = 0/3.333/6.667/10, 3 = 0/2.5/5/7.5/10. The ends do not move.
+    #[serde(default)]
+    pub divisions: Option<usize>,
+    /// true returns to automatic tick spacing (a nice step chosen from the axis's length).
+    #[serde(default)]
+    pub auto_ticks: bool,
 }
 
 /// Symbol shapes of a graph's data sets.
@@ -672,6 +697,9 @@ pub struct GraphSymbolsArgs {
     /// Instead of `symbols`: hand out a different shape per data set automatically.
     #[serde(default)]
     pub vary: bool,
+    /// How the symbols are painted: solid (filled through, the default), open (hollow with a 0.5 pt outline) or bar (filled with the colour of the bar they sit on, with a 0.5 pt outline).
+    #[serde(default)]
+    pub fill: Option<SymbolFill>,
 }
 
 /// Volcano plot cutoffs and labels: only the fields given change.
@@ -1708,15 +1736,19 @@ commands! {
     /// categories go down the side, which is the way to fit long category names. Other
     /// graph kinds have no category axis to swap and refuse it.
     GraphSetOrientation = "graph_set_orientation" (GraphOrientationArgs) [true, false];
-    /// Set bar/symbol center (mean/median), error bars (sd/sem/ci95/range/none), box-plot whiskers (tukey/min_max/pct10_to_90) and XY replicate display (summary = mean ± error, individual = each replicate). Drawing one line per replicate needs the replicate column: set it here or, better, with graph_set_mapping.
+    /// Draw or hide the thin black outline around every filled shape: bars and stacked
+    /// segments, box and violin bodies, pie slices, and the legend swatches that stand for
+    /// them. On by default.
+    GraphSetOutline = "graph_set_outline" (GraphOutlineArgs) [true, false];
+    /// Set bar/symbol center (mean/median), error bars (sd/sem/ci95/range/none), box-plot whiskers (tukey/min_max/pct10_to_90) and how replicates are shown (summary = mean ± error, individual = each replicate, precomputed = the table already holds one average per point and its spread is in a column, named with spread_column plus spread_kind and n_column; such a graph draws error bars but refuses t tests and ANOVA, which need the replicates). Drawing one line per replicate needs the replicate column: set it here or, better, with graph_set_mapping.
     GraphSetSummary = "graph_set_summary" (GraphSummaryArgs) [true, false];
-    /// Set an axis title, fixed range, scale (linear, log10, log2 or ln) and/or how its tick labels are written (plain, grouped, scientific, power10, log_value).
+    /// Set an axis title, fixed range, scale (linear, log10, log2 or ln), how its tick labels are written (plain, grouped, scientific, power10, log_value) and/or how finely it is labelled: divisions is the number of labels between the two ends, so on an axis of 0 to 10 divisions 1 reads 0/5/10, 2 reads 0/3.333/6.667/10 and 3 reads 0/2.5/5/7.5/10; auto_ticks returns to Otto's own nice step.
     GraphSetAxis = "graph_set_axis" (GraphAxisArgs) [true, false];
     /// Set the color scheme: npg (Nature), aaas (Science), nejm, lancet, jama, okabe_ito (colorblind safe), grayscale or classic; highlight turns highlight mode on or off. Colors follow each category's place in its column's level order, so a group keeps its color when rows are filtered out.
     GraphSetPalette = "graph_set_palette" (GraphPaletteArgs) [true, false];
     /// Put data sets in focus: the first named takes the palette's red, the second its blue, and the rest follow behind them. In highlight mode every other data set turns gray. Names are data sets as analysis_list_data_sets reports them (the bars of a column graph).
     GraphSetFocus = "graph_set_focus" (GraphFocusArgs) [true, false];
-    /// Set the symbol shape of each data set (circle, square, triangle_up, triangle_down, diamond, hexagon, or none for no markers at all, which reads better on a large data set), or vary them automatically. A shorter list repeats, so ["none"] turns every set's markers off. Circles everywhere is the default.
+    /// Set the symbol shape of each data set (circle, square, triangle_up, triangle_down, diamond, hexagon, or none for no markers at all, which reads better on a large data set), or vary them automatically. A shorter list repeats, so ["none"] turns every set's markers off. Circles everywhere is the default. fill paints them: solid, open (hollow, 0.5 pt outline) or bar (the bar's own colour with a 0.5 pt outline).
     GraphSetSymbols = "graph_set_symbols" (GraphSymbolsArgs) [true, false];
     /// Volcano plot settings: the fold-change and P cutoffs, whether Y is already -log10(P), and which column labels the most significant points.
     GraphSetVolcano = "graph_set_volcano" (GraphVolcanoArgs) [true, false];

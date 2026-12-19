@@ -116,8 +116,11 @@ fn all_kinds_render_to_spec() {
 
         // Every stroke is 1 pt and every text is 7 pt; nothing leaves the figure.
         r.scene.walk(|item| match item {
-            // 1 pt everywhere, except the thinner dashed guides of volcano and QQ plots.
-            Item::Line { stroke, .. } | Item::Polyline { stroke, .. } => assert!(stroke.width == 1.0 || stroke.width == 0.75, "{}", spec.name),
+            // 1 pt everywhere, except the 0.5 pt error bars and the thinner dashed
+            // guides of volcano and QQ plots.
+            Item::Line { stroke, .. } | Item::Polyline { stroke, .. } => {
+                assert!(stroke.width == 1.0 || stroke.width == 0.75 || stroke.width == 0.5, "{}: {} pt stroke", spec.name, stroke.width)
+            }
             Item::Rect { stroke: Some(s), .. } | Item::Polygon { stroke: Some(s), .. } => assert_eq!(s.width, 1.0),
             Item::Text { size, x, y, .. } => {
                 assert_eq!(*size, 7.0);
@@ -905,7 +908,8 @@ fn pie_slices_add_up_and_fill_the_circle() {
         // Every slice is inside the circle the format allows, and one is drawn per
         // category that has a value.
         let (wmm, hmm) = format.axis_mm();
-        let d = wmm.min(hmm) * PT_PER_MM;
+        // The circle is inset from the plot area so the wedges are not flush against it.
+        let d = wmm.min(hmm) * PT_PER_MM - 2.0 * 2.5;
         let plot = r.scene.plot;
         let (cx, cy) = (plot.left + plot.width / 2.0, plot.top + plot.height / 2.0);
         let mut drawn = 0;
@@ -1022,12 +1026,18 @@ fn a_horizontal_bar_graph_swaps_its_axes() {
         fn walk(items: &[Item], out: &mut Vec<(f64, f64, f64, f64)>) {
             for i in items {
                 match i {
+                    // The bars layer holds one subgroup per fill colour.
                     Item::Group { id, items } if id == "bars" => {
-                        for it in items {
-                            if let Item::Rect { x, y, w, h, .. } = it {
-                                out.push((*x, *y, *w, *h));
+                        fn rects(items: &[Item], out: &mut Vec<(f64, f64, f64, f64)>) {
+                            for it in items {
+                                match it {
+                                    Item::Rect { x, y, w, h, .. } => out.push((*x, *y, *w, *h)),
+                                    Item::Group { items, .. } => rects(items, out),
+                                    _ => {}
+                                }
                             }
                         }
+                        rects(items, out);
                     }
                     Item::Group { items, .. } => walk(items, out),
                     _ => {}
@@ -1138,4 +1148,39 @@ fn no_symbols_leaves_the_rest_of_the_graph_alone() {
     assert!(layer(&without.scene, "points").is_empty(), "no markers are drawn");
     assert_eq!(layer(&without.scene, "bars").len(), layer(&with.scene, "bars").len(), "the bars are untouched");
     assert!(!without.r_code(&s).contains("geom_point"), "nor does the R code draw points");
+}
+
+#[test]
+fn a_data_set_in_focus_is_drawn_over_the_others() {
+    let table = dose_table();
+    let mut s = spec(GraphKind::XyPointsLine, Some("Dose"), &["Response"], Some("Genotype"), Format::Square);
+    s.table_id = "T2".into();
+    s.focus = vec!["WT".into()];
+    let data = otto_plot::distill::distill(&s, &table).expect("distilled");
+    let scene = otto_plot::draw::draw(&data, &s, &otto_plot::theme::Theme::default());
+
+    let last_of = |layer: &str| -> String {
+        fn find<'a>(items: &'a [Item], id: &str) -> Option<&'a Vec<Item>> {
+            for i in items {
+                if let Item::Group { id: g, items } = i {
+                    if g == id {
+                        return Some(items);
+                    }
+                    if let Some(found) = find(items, id) {
+                        return Some(found);
+                    }
+                }
+            }
+            None
+        }
+        let group = find(&scene.items, layer).unwrap_or_else(|| panic!("no {layer} layer"));
+        match group.last() {
+            Some(Item::Group { id, .. }) => id.clone(),
+            other => panic!("{layer} ends with {other:?}"),
+        }
+    };
+    // WT is the first data set, so without the reordering it would be drawn first and
+    // KO's symbols would sit on top of it.
+    assert!(last_of("data").ends_with("-WT"), "the focused set's symbols go on last: {}", last_of("data"));
+    assert!(last_of("lines").ends_with("-WT"), "and so does its line: {}", last_of("lines"));
 }

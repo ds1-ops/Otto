@@ -10,7 +10,7 @@ use otto_core::{AxisScale, ErrorBars, GraphKind, GraphSpec, Replicates, Whiskers
 use crate::distill::{GroupStats, PlotData, XValue};
 use crate::font::{text_width, ASCENT, CAP_HEIGHT, DESCENT};
 use crate::scene::{Anchor, Color, Frame, Item, Scene, Stroke};
-use crate::theme::{bar_color, mark_color, marker, outlined, point_on_bar, volcano_color, SizeRef, Theme, PT_PER_MM};
+use crate::theme::{bar_color, mark_color, marker, marker_paint, outlined, point_on_bar, volcano_color, SizeRef, Theme, PT_PER_MM};
 use crate::ticks::{scaled_ticks, target_intervals, AxisTicks};
 
 const COS45: f64 = std::f64::consts::FRAC_1_SQRT_2;
@@ -399,7 +399,9 @@ fn layout(data: &PlotData, spec: &GraphSpec, theme: &Theme, ext: &Extents, w: f6
     // side, so each is fitted to the edge it now occupies.
     let horizontal = spec.horizontal && kind.can_be_horizontal();
     let (val_edge, cat_edge) = if horizontal { (w, h) } else { (h, w) };
-    let y = scaled_ticks(lo, hi, target_intervals(val_edge), spec.y_axis.min, spec.y_axis.max, y_scale).numbered(spec.y_axis.numbers);
+    let y = scaled_ticks(lo, hi, target_intervals(val_edge), spec.y_axis.min, spec.y_axis.max, y_scale)
+        .divided(spec.y_axis.divisions)
+        .numbered(spec.y_axis.numbers);
     let y_labels = y.labels();
     let y_label_w = y_labels.iter().map(|l| text_width(l, fs)).fold(0.0, f64::max);
 
@@ -419,7 +421,11 @@ fn layout(data: &PlotData, spec: &GraphSpec, theme: &Theme, ext: &Extents, w: f6
             // Survival curves start at time 0.
             with_zero(lo, hi, kind == GraphKind::Survival)
         };
-        XModel::Numeric(scaled_ticks(lo, hi, target_intervals(cat_edge), spec.x_axis.min, spec.x_axis.max, x_scale).numbered(spec.x_axis.numbers))
+        XModel::Numeric(
+            scaled_ticks(lo, hi, target_intervals(cat_edge), spec.x_axis.min, spec.x_axis.max, x_scale)
+                .divided(spec.x_axis.divisions)
+                .numbered(spec.x_axis.numbers),
+        )
     } else {
         categorical_model(data, theme)
     };
@@ -725,7 +731,64 @@ pub fn swarm(ys: &[f64], d: f64, max_half: f64) -> Vec<f64> {
     xs
 }
 
-fn slug(s: &str) -> String {
+/// Items kept in one bucket per colour, in the order the colours were first drawn.
+/// Same-colour shapes already sit together in the file; this gives each run a `<g>` of its
+/// own, so recolouring a whole series in Illustrator is one selection rather than many.
+#[derive(Default)]
+struct ByColor {
+    keys: Vec<Color>,
+    items: Vec<Vec<Item>>,
+}
+
+impl ByColor {
+    fn push(&mut self, color: Color, item: Item) {
+        let i = match self.keys.iter().position(|&k| k == color) {
+            Some(i) => i,
+            None => {
+                self.keys.push(color);
+                self.items.push(Vec::new());
+                self.keys.len() - 1
+            }
+        };
+        self.items[i].push(item);
+    }
+
+    /// A group named `id` holding one subgroup per colour, named after the colour it paints.
+    fn into_group(self, id: &str) -> Item {
+        let items = self
+            .keys
+            .into_iter()
+            .zip(self.items)
+            .filter(|(_, v)| !v.is_empty())
+            .map(|(c, items)| Item::Group { id: format!("{id}-{}", c.hex().trim_start_matches('#')), items })
+            .collect();
+        Item::Group { id: id.into(), items }
+    }
+}
+
+/// A group named `id` holding one subgroup per data set, for layers whose colour follows
+/// the data set: `lines-2-DrugA`, `fits-2-DrugA`.
+fn by_set(id: &str, sets: &[String], mut of_set: Vec<Vec<Item>>, order: &[usize]) -> Item {
+    let items = order
+        .iter()
+        .map(|&si| (si, std::mem::take(&mut of_set[si])))
+        .filter(|(_, v)| !v.is_empty())
+        .map(|(si, items)| Item::Group { id: format!("{id}-{}-{}", si + 1, slug(sets.get(si).map_or("", String::as_str))), items })
+        .collect();
+    Item::Group { id: id.into(), items }
+}
+
+/// The order the data sets are drawn in: the ones in focus last, so they lie over the
+/// rest. Without it a focused curve can disappear under whichever set happens to be
+/// plotted after it, which on a crowded scatter is most of them.
+fn front_last(names: &[String], spec: &GraphSpec) -> Vec<usize> {
+    let front: Vec<usize> = spec.focus.iter().filter_map(|f| names.iter().position(|n| n == f)).collect();
+    let mut order: Vec<usize> = (0..names.len()).filter(|i| !front.contains(i)).collect();
+    order.extend(front);
+    order
+}
+
+pub(crate) fn slug(s: &str) -> String {
     let mut out: String = s.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
     while out.contains("--") {
         out = out.replace("--", "-");
@@ -744,6 +807,9 @@ fn emit(data: &PlotData, spec: &GraphSpec, theme: &Theme, lay: &Layout, brackets
     let desc = DESCENT * fs;
     let lw = theme.line_width;
     let black = Stroke { color: Color::BLACK, width: lw };
+    let hairline = Stroke { color: Color::BLACK, width: theme.error_width };
+    // The outline around filled shapes, which the graph can do without.
+    let edge = spec.outline.then_some(black);
     let y_px = |v: f64| f.bottom() - lay.y.frac(v) * f.height;
     // A log axis cannot place zero or a negative value anywhere, so those are left out
     // rather than drawn off the figure.
@@ -758,8 +824,8 @@ fn emit(data: &PlotData, spec: &GraphSpec, theme: &Theme, lay: &Layout, brackets
             let (y_lo, y_hi) = lay.y.data_range();
             let clamp_y = |v: f64| if v.is_finite() { v.clamp(y_lo, y_hi) } else { y_lo };
             let baseline = if lay.y.scale.is_log() { f.bottom() } else { y_px(clamp_y(0.0)) };
-            let mut bars = Vec::new();
-            let mut points = Vec::new();
+            let mut bars = ByColor::default();
+            let mut points = ByColor::default();
             let mut errors = Vec::new();
             let distribution = data.kind.is_distribution();
             // A column, box or violin graph has no data sets to tell apart, so its symbols
@@ -780,51 +846,59 @@ fn emit(data: &PlotData, spec: &GraphSpec, theme: &Theme, lay: &Layout, brackets
                         continue;
                     }
                     let (y0, y1) = (y_px(clamp_y(foot)), y_px(clamp_y(head)));
-                    bars.push(Item::Rect { x: cx - bw / 2.0, y: y0.min(y1), w: bw, h: (y0 - y1).abs(), fill: Some(fill), stroke: Some(black) });
+                    bars.push(fill, Item::Rect { x: cx - bw / 2.0, y: y0.min(y1), w: bw, h: (y0 - y1).abs(), fill: Some(fill), stroke: edge });
                     continue;
                 }
                 if distribution {
                     let values: Vec<f64> = data.points_of(g).map(|p| p.y).filter(|&v| on_y(v)).collect();
                     let (body, outliers) = if data.kind == GraphKind::Box {
-                        box_items(&values, spec.whiskers, cx, bw, fill, black, &y_px)
+                        box_items(&values, spec.whiskers, cx, bw, (fill, edge), black, &y_px)
                     } else {
-                        violin_items(&values, cx, bw, fill, black, &y_px)
+                        violin_items(&values, cx, bw, fill, black, edge, &y_px)
                     };
-                    bars.extend(body);
+                    body.into_iter().for_each(|i| bars.push(fill, i));
                     let shape = symbol_of(slot.set, slot.x);
-                    let mut marks: Vec<Item> = outliers.iter().filter_map(|&y| marker(shape, cx, y, theme.marker_size, Color::BLACK)).collect();
+                    let paint = marker_paint(spec.symbol_fill, Color::BLACK, fill);
+                    let mut marks: Vec<Item> = outliers.iter().filter_map(|&y| marker(shape, cx, y, theme.marker_size, paint)).collect();
                     if data.summary.replicates == Replicates::Individual {
                         let ys: Vec<f64> = values.iter().map(|&v| y_px(v)).collect();
                         let offsets = swarm(&ys, theme.marker_size, bw * 0.35);
-                        marks = ys.iter().zip(&offsets).filter_map(|(&y, &dx)| marker(shape, cx + dx, y, theme.marker_size, Color::BLACK)).collect();
+                        marks = ys.iter().zip(&offsets).filter_map(|(&y, &dx)| marker(shape, cx + dx, y, theme.marker_size, paint)).collect();
                     }
-                    points.push(Item::Group { id, items: marks });
+                    points.push(fill, Item::Group { id, items: marks });
                     continue;
                 }
                 if !on_y(g.center) {
                     continue;
                 }
                 let top = y_px(clamp_y(g.center));
-                bars.push(Item::Rect {
+                bars.push(fill, Item::Rect {
                     x: cx - bw / 2.0,
                     y: top.min(baseline),
                     w: bw,
                     h: (baseline - top).abs(),
                     fill: Some(fill),
-                    stroke: Some(black),
+                    stroke: edge,
                 });
-                let ys: Vec<f64> = data.points_of(g).map(|p| p.y).filter(|&v| on_y(v)).map(&y_px).collect();
+                // A table of averages has one row per bar, and it is the bar: drawing it
+                // as a point on top would pass an average off as a replicate.
+                let ys: Vec<f64> = match data.summary.replicates {
+                    Replicates::Precomputed => Vec::new(),
+                    _ => data.points_of(g).map(|p| p.y).filter(|&v| on_y(v)).map(&y_px).collect(),
+                };
                 let offsets = swarm(&ys, theme.marker_size, bw * 0.4);
                 let dot = point_on_bar(fill);
                 let shape = symbol_of(slot.set, slot.x);
-                let group_points = ys.iter().zip(&offsets).filter_map(|(&y, &dx)| marker(shape, cx + dx, y, theme.marker_size, dot)).collect();
-                points.push(Item::Group { id, items: group_points });
+                let paint = marker_paint(spec.symbol_fill, dot, fill);
+                let group_points = ys.iter().zip(&offsets).filter_map(|(&y, &dx)| marker(shape, cx + dx, y, theme.marker_size, paint)).collect();
+                points.push(fill, Item::Group { id, items: group_points });
                 if has_error(data) && g.high > g.low && on_y(g.low) && on_y(g.high) {
-                    errors.extend(error_bar(cx, y_px(g.low), y_px(g.high), bw * theme.cap_frac, black));
+                    errors.extend(error_bar(cx, y_px(g.low), y_px(g.high), bw * theme.cap_frac, hairline));
                 }
             }
-            data_items.push(Item::Group { id: if data.kind.is_distribution() { "boxes".to_string() } else { "bars".to_string() }, items: bars });
-            data_items.push(Item::Group { id: "points".into(), items: points });
+            data_items.push(bars.into_group(if data.kind.is_distribution() { "boxes" } else { "bars" }));
+            data_items.push(points.into_group("points"));
+            // Error bars are black whatever the fill, so they stay one layer.
             data_items.push(Item::Group { id: "error-bars".into(), items: errors });
         }
         XModel::Numeric(xt) => {
@@ -836,8 +910,8 @@ fn emit(data: &PlotData, spec: &GraphSpec, theme: &Theme, lay: &Layout, brackets
             };
             let shown = |x: f64, y: f64| on_xy(x, y) && in_frame(x_px(x), y_px(y));
             let clamp_py = |py: f64| py.clamp(f.top, f.bottom());
-            let mut lines = Vec::new();
-            let mut errors = Vec::new();
+            let mut lines: Vec<Vec<Item>> = vec![Vec::new(); nsets.max(1)];
+            let mut errors: Vec<Vec<Item>> = vec![Vec::new(); nsets.max(1)];
             let mut marks = Vec::new();
             if data.kind == GraphKind::Survival {
                 // Kaplan-Meier steps (percent surviving) with a tick at each censored time.
@@ -876,6 +950,8 @@ fn emit(data: &PlotData, spec: &GraphSpec, theme: &Theme, lay: &Layout, brackets
                     mark_color(spec.palette, data.set_color(si), nsets)
                 };
                 let shape = spec.symbol(si);
+                // No bar behind an XY symbol: "bar colour" falls back to the page.
+                let paint = marker_paint(spec.symbol_fill, color, Color::WHITE);
                 let stroke = Stroke { color, width: lw };
                 let groups: Vec<&GroupStats> = data.groups.iter().filter(|g| g.set == si).collect();
                 // Scatter, volcano and QQ plots draw one symbol per row; there is nothing to average.
@@ -904,12 +980,12 @@ fn emit(data: &PlotData, spec: &GraphSpec, theme: &Theme, lay: &Layout, brackets
                             let mut pts = of_rep.remove(&rep).unwrap_or_default();
                             pts.sort_by(|a, b| a.0.total_cmp(&b.0));
                             let px: Vec<(f64, f64)> = pts.into_iter().map(|(x, y)| (x_px(x), y_px(y))).collect();
-                            lines.extend(clip_polyline(&px, f).into_iter().map(|points| Item::Polyline { points, stroke }));
+                            lines[si].extend(clip_polyline(&px, f).into_iter().map(|points| Item::Polyline { points, stroke }));
                         }
                     } else if groups.len() > 1 {
                         let pts: Vec<(f64, f64)> =
                             groups.iter().filter(|g| on_xy(g.x.num(), g.center)).map(|g| (x_px(g.x.num()), y_px(g.center))).collect();
-                        lines.extend(clip_polyline(&pts, f).into_iter().map(|points| Item::Polyline { points, stroke }));
+                        lines[si].extend(clip_polyline(&pts, f).into_iter().map(|points| Item::Polyline { points, stroke }));
                     }
                 }
                 let mut set_marks = Vec::new();
@@ -917,7 +993,7 @@ fn emit(data: &PlotData, spec: &GraphSpec, theme: &Theme, lay: &Layout, brackets
                 if individual {
                     if symbols {
                         for p in data.points_in_set(si).filter(|p| shown(p.x.num(), p.y)) {
-                            set_marks.extend(marker(shape, x_px(p.x.num()), y_px(p.y), theme.marker_size, color));
+                            set_marks.extend(marker(shape, x_px(p.x.num()), y_px(p.y), theme.marker_size, paint));
                         }
                     }
                 } else {
@@ -925,10 +1001,10 @@ fn emit(data: &PlotData, spec: &GraphSpec, theme: &Theme, lay: &Layout, brackets
                         let cx = x_px(g.x.num());
                         if has_error(data) && g.high > g.low && on_y(g.low) && on_y(g.high) {
                             // An error bar reaching past a Y range set by hand stops at the axis.
-                            errors.extend(error_bar(cx, clamp_py(y_px(g.low)), clamp_py(y_px(g.high)), theme.xy_cap, stroke));
+                            errors[si].extend(error_bar(cx, clamp_py(y_px(g.low)), clamp_py(y_px(g.high)), theme.xy_cap, Stroke { width: theme.error_width, ..stroke }));
                         }
                         if symbols {
-                            set_marks.extend(marker(shape, cx, y_px(g.center), theme.marker_size, color));
+                            set_marks.extend(marker(shape, cx, y_px(g.center), theme.marker_size, paint));
                         }
                     }
                 }
@@ -973,16 +1049,22 @@ fn emit(data: &PlotData, spec: &GraphSpec, theme: &Theme, lay: &Layout, brackets
             if !guides.is_empty() {
                 data_items.push(Item::Group { id: "guides".into(), items: guides });
             }
-            let mut fits = Vec::new();
+            let mut fits: Vec<Vec<Item>> = vec![Vec::new(); nsets.max(1)];
             for c in curves {
                 let Some(si) = data.sets.iter().position(|s| *s == c.set) else { continue };
                 let stroke = Stroke { color: mark_color(spec.palette, data.set_color(si), nsets), width: lw };
                 let pts: Vec<(f64, f64)> = c.points.iter().map(|&(x, y)| (x_px(x), y_px(y))).collect();
-                fits.extend(clip_polyline(&pts, f).into_iter().map(|points| Item::Polyline { points, stroke }));
+                fits[si].extend(clip_polyline(&pts, f).into_iter().map(|points| Item::Polyline { points, stroke }));
             }
-            data_items.push(Item::Group { id: "lines".into(), items: lines });
-            data_items.push(Item::Group { id: "fits".into(), items: fits });
-            data_items.push(Item::Group { id: "error-bars".into(), items: errors });
+            let order = front_last(&data.sets, spec);
+            data_items.push(by_set("lines", &data.sets, lines, &order));
+            data_items.push(by_set("fits", &data.sets, fits, &order));
+            data_items.push(by_set("error-bars", &data.sets, errors, &order));
+            // One group per set, pushed in set order, so the same order moves the symbols.
+            if marks.len() == data.sets.len() {
+                let mut moved: Vec<Option<Item>> = marks.into_iter().map(Some).collect();
+                marks = order.iter().filter_map(|&si| moved[si].take()).collect();
+            }
             data_items.push(Item::Group { id: "data".into(), items: marks });
             if data.point_labels.len() == data.points.len() {
                 let labels: Vec<Item> = data
@@ -1006,13 +1088,9 @@ fn emit(data: &PlotData, spec: &GraphSpec, theme: &Theme, lay: &Layout, brackets
         data_items = Transpose { frame: f }.items(data_items);
     }
 
-    // Axes first so data drawn on them (e.g. points at 0) stays visible, as in Prism.
+    // Ticks and their labels come first; the frame itself goes on last, over the data, so
+    // a bar that starts at zero cannot swallow the axis it is measured against.
     let mut items = Vec::new();
-    // Axis frame: one L-shaped line so the corner is clean.
-    items.push(Item::Group {
-        id: "axes".into(),
-        items: vec![Item::Polyline { points: vec![(f.left, f.top), (f.left, f.bottom()), (f.right(), f.bottom())], stroke: black }],
-    });
 
     // The side of the frame carries the values when the graph stands up and the
     // categories when it lies on its side; the foot carries the other one. Each is drawn
@@ -1110,6 +1188,11 @@ fn finish_scene(
     let f = lay.frame;
     let fs = theme.font_size;
     let black = Stroke { color: Color::BLACK, width: theme.line_width };
+    // Axis frame: one L-shaped line so the corner is clean, drawn over the data.
+    items.push(Item::Group {
+        id: "axes".into(),
+        items: vec![Item::Polyline { points: vec![(f.left, f.top), (f.left, f.bottom()), (f.right(), f.bottom())], stroke: black }],
+    });
     // A 1 pt line between bar centres with short end ticks and the stars above.
     if !brackets.is_empty() {
         let mut sig = Vec::new();
@@ -1247,7 +1330,7 @@ fn legend(data: &PlotData, spec: &GraphSpec, theme: &Theme, lay: &Layout) -> Vec
                 w: s,
                 h: s,
                 fill: Some(bar_color(spec.palette, data.set_color(i))),
-                stroke: Some(Stroke { color: Color::BLACK, width: theme.line_width }),
+                stroke: spec.outline.then_some(Stroke { color: Color::BLACK, width: theme.line_width }),
             });
         } else {
             let color = if data.kind == GraphKind::Volcano {
@@ -1260,7 +1343,7 @@ fn legend(data: &PlotData, spec: &GraphSpec, theme: &Theme, lay: &Layout) -> Vec
             }
             let line_drawn = matches!(data.kind, GraphKind::XyPointsLine | GraphKind::XyLine | GraphKind::Survival);
             if !matches!(data.kind, GraphKind::Survival | GraphKind::XyLine) {
-                match marker(spec.symbol(i), x0 + sw / 2.0, yc, theme.marker_size, color) {
+                match marker(spec.symbol(i), x0 + sw / 2.0, yc, theme.marker_size, marker_paint(spec.symbol_fill, color, Color::WHITE)) {
                     Some(m) => items.push(m),
                     // With the symbols off and no line to carry the colour, the legend
                     // falls back to a small square: otherwise the entry is a bare name.
@@ -1288,7 +1371,8 @@ fn box_items(
     whiskers: Whiskers,
     cx: f64,
     bw: f64,
-    fill: Color,
+    // The body's fill and the outline around it, which the graph may be drawn without.
+    body: (Color, Option<Stroke>),
     stroke: Stroke,
     y: &impl Fn(f64) -> f64,
 ) -> (Vec<Item>, Vec<f64>) {
@@ -1298,6 +1382,7 @@ fn box_items(
         return (Vec::new(), Vec::new());
     }
     v.sort_by(f64::total_cmp);
+    let (fill, edge) = body;
     let (q1, med, q3) = (percentile_sorted(&v, 0.25), percentile_sorted(&v, 0.5), percentile_sorted(&v, 0.75));
     let (lo_limit, hi_limit) = match whiskers {
         Whiskers::MinMax => (f64::NEG_INFINITY, f64::INFINITY),
@@ -1317,14 +1402,14 @@ fn box_items(
         Item::Line { x1: cx, y1: y(q1), x2: cx, y2: y(lo), stroke },
         Item::Line { x1: cx - cap / 2.0, y1: y(hi), x2: cx + cap / 2.0, y2: y(hi), stroke },
         Item::Line { x1: cx - cap / 2.0, y1: y(lo), x2: cx + cap / 2.0, y2: y(lo), stroke },
-        outlined(vec![(left, y(q3)), (right, y(q3)), (right, y(q1)), (left, y(q1))], Some(fill), stroke),
+        outlined(vec![(left, y(q3)), (right, y(q3)), (right, y(q1)), (left, y(q1))], Some(fill), edge),
         Item::Line { x1: left, y1: y(med), x2: right, y2: y(med), stroke },
     ];
     (items, outliers)
 }
 
 /// A violin: a mirrored kernel density with the quartile box and the median inside it.
-fn violin_items(values: &[f64], cx: f64, bw: f64, fill: Color, stroke: Stroke, y: &impl Fn(f64) -> f64) -> (Vec<Item>, Vec<f64>) {
+fn violin_items(values: &[f64], cx: f64, bw: f64, fill: Color, stroke: Stroke, edge: Option<Stroke>, y: &impl Fn(f64) -> f64) -> (Vec<Item>, Vec<f64>) {
     use crate::describe::percentile_sorted;
     let mut v: Vec<f64> = values.iter().copied().filter(|x| x.is_finite()).collect();
     if v.len() < 2 {
@@ -1358,7 +1443,7 @@ fn violin_items(values: &[f64], cx: f64, bw: f64, fill: Color, stroke: Stroke, y
     // outlined box would be all outline.
     let qw = (bw * 0.06).max(0.5);
     let items = vec![
-        outlined(outline, Some(fill), stroke),
+        outlined(outline, Some(fill), edge),
         Item::Line { x1: cx, y1: y(v[0]), x2: cx, y2: y(v[v.len() - 1]), stroke },
         Item::Rect { x: cx - qw, y: y(q3), w: 2.0 * qw, h: (y(q1) - y(q3)).abs(), fill: Some(Color::BLACK), stroke: None },
         Item::Circle { cx, cy: y(med), r: qw.max(0.9), fill: Some(Color::WHITE), stroke: None },

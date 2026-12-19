@@ -110,6 +110,11 @@ pub enum Message {
     DragOverColumn(usize),
     /// The mouse button came back up anywhere: any drag-select is over.
     DragEnd,
+    /// A value in a filter's list was picked up by its handle: (table, column, the value,
+    /// the order as drawn).
+    LevelDragStart(String, String, String, Vec<String>),
+    /// The pointer moved onto this value while one is being dragged.
+    LevelDragOver(String),
 
     CellClicked(usize, usize),
     CellDoubleClicked(usize, usize),
@@ -197,6 +202,20 @@ pub struct Grid {
     pub shape: (usize, usize),
     /// Column header being renamed in place: (column, text).
     pub header_edit: Option<(usize, String)>,
+}
+
+/// A category on its way to a new place in its column's order, which is the order its
+/// bars, slices and legend rows are drawn in. The order is carried here while the button
+/// is down, so the list can show the move as it happens and only one command is sent when
+/// it ends.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LevelDrag {
+    pub table: String,
+    pub column: String,
+    /// The value being moved.
+    pub level: String,
+    /// Every level of the column, in the order the list is drawing them now.
+    pub order: Vec<String>,
 }
 
 /// What a drag that started on a header is selecting.
@@ -297,6 +316,8 @@ pub struct App {
     pub modifiers: keyboard::Modifiers,
     /// Id of the open dropdown picker, if any.
     pub open_dropdown: Option<String>,
+    /// A filter row being dragged to a new place in the Filters panel.
+    pub level_drag: Option<LevelDrag>,
     /// The open modal dialog, if any.
     pub dialog: Option<crate::dialogs::Dialog>,
     pub preview: Option<Preview>,
@@ -356,6 +377,7 @@ impl App {
             plotted_view_h: None,
             modifiers: keyboard::Modifiers::default(),
             open_dropdown: None,
+            level_drag: None,
             dialog: None,
             preview: None,
             data_layout: DataLayout::Long,
@@ -823,6 +845,8 @@ impl App {
                 min: None,
                 max: None,
                 auto_range: false,
+                divisions: None,
+                auto_ticks: false,
             }),
             Draft::AxisMin(g, axis) | Draft::AxisMax(g, axis) => {
                 let Some(spec) = project.graph(g) else { return };
@@ -839,7 +863,18 @@ impl App {
                     }
                 };
                 let (min, max) = if matches!(key, Draft::AxisMin(..)) { (parsed, current.max) } else { (current.min, parsed) };
-                Command::GraphSetAxis(GraphAxisArgs { graph: Some(g.clone()), axis: *axis, title: None, min, max, auto_range: true, scale: None, numbers: None })
+                Command::GraphSetAxis(GraphAxisArgs {
+                    graph: Some(g.clone()),
+                    axis: *axis,
+                    title: None,
+                    min,
+                    max,
+                    auto_range: true,
+                    scale: None,
+                    numbers: None,
+                    divisions: None,
+                    auto_ticks: false,
+                })
             }
             Draft::FilterMin(g, column) | Draft::FilterMax(g, column) => {
                 let Some(spec) = project.graph(g) else { return };
@@ -1282,6 +1317,39 @@ impl App {
             }
             Message::DragEnd => {
                 self.grid.drag = None;
+                // A value that was moved is saved where it was dropped, which reorders
+                // the bars, slices and legend rows drawn from that column.
+                if let Some(d) = self.level_drag.take() {
+                    let before = self
+                        .engine
+                        .project
+                        .table(&d.table)
+                        .and_then(|t| t.columns.iter().find(|c| c.name == d.column))
+                        .map(|c| c.levels())
+                        .unwrap_or_default();
+                    if before != d.order {
+                        self.run_from_ui(Command::TableSetCategoryOrder(CategoryOrderArgs {
+                            table: Some(d.table),
+                            column: d.column,
+                            levels: d.order,
+                        }));
+                    }
+                }
+                Task::none()
+            }
+            Message::LevelDragStart(table, column, level, order) => {
+                self.level_drag = Some(LevelDrag { table, column, level, order });
+                Task::none()
+            }
+            Message::LevelDragOver(level) => {
+                if let Some(d) = &mut self.level_drag {
+                    if let (Some(from), Some(to)) = (d.order.iter().position(|c| *c == d.level), d.order.iter().position(|c| *c == level)) {
+                        if from != to {
+                            let moved = d.order.remove(from);
+                            d.order.insert(to, moved);
+                        }
+                    }
+                }
                 Task::none()
             }
 
