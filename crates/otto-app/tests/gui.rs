@@ -248,8 +248,10 @@ fn quick_graphs_plotted_tables_and_final_graphs() {
     let col = |name: &str| t.columns.iter().position(|c| c.name == name).unwrap();
 
     // Click the IL7 header, then Ctrl+click IL15: both are highlighted, in that order.
+    // COMMAND, not CTRL: the app asks `modifiers.command()`, which is Cmd on a Mac,
+    // where Ctrl+click is a right click and so cannot be the add-to-selection modifier.
     update(&mut app, Message::SelectColumn(col("IL7")));
-    app.modifiers = iced::keyboard::Modifiers::CTRL;
+    app.modifiers = iced::keyboard::Modifiers::COMMAND;
     update(&mut app, Message::SelectColumn(col("IL15")));
     app.modifiers = iced::keyboard::Modifiers::default();
     assert_eq!(app.grid.highlight, vec![col("IL7"), col("IL15")]);
@@ -759,8 +761,8 @@ fn rows_select_by_click_and_drag() {
         text: None,
         repeat: false,
     });
-    update(&mut app, Message::Key(keyboard::Event::ModifiersChanged(Modifiers::CTRL)));
-    update(&mut app, key(Key::Character("a".into()), Modifiers::CTRL));
+    update(&mut app, Message::Key(keyboard::Event::ModifiersChanged(Modifiers::COMMAND)));
+    update(&mut app, key(Key::Character("a".into()), Modifiers::COMMAND));
     let t = &app.engine.project.tables[0];
     assert_eq!(app.grid.rows.len(), t.nrows);
     assert_eq!(app.grid.highlight.len(), t.ncols());

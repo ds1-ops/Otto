@@ -1,0 +1,72 @@
+name: macOS
+
+# Otto is written for Windows and the README says so, but every Win32 call sits behind a
+# `cfg` with a fallback and the `windows` crate is a `cfg(windows)` dependency, so the
+# workspace compiles for macOS. This job is what says whether it also links, tests and
+# runs there. Not on every push while that is still the question: a branch named macos*,
+# or the Run workflow button.
+on:
+  workflow_dispatch:
+  workflow_call:
+  push:
+    branches: ["macos*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-latest # Apple Silicon
+    timeout-minutes: 60
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Build
+        run: cargo build --workspace --locked
+
+      # R is not installed here, so the statistics tests skip themselves rather than fail;
+      # what this run is for is the platform, not the numbers, which Windows already checks.
+      - name: Test
+        run: cargo test --workspace --locked
+
+      - name: The MCP server answers
+        timeout-minutes: 2
+        run: |
+          (echo '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"ci","version":"0"}}}'; sleep 5) \
+            | target/debug/otto mcp --headless > reply.json
+          grep -q '"serverInfo"' reply.json
+
+      # The window needs a real display; the runner has none, so this only says the binary
+      # starts and stays up long enough to fail an obvious link or startup error.
+      - name: The app starts
+        timeout-minutes: 3
+        run: |
+          mkdir -p shots
+          target/debug/otto 2> shots/otto.log &
+          pid=$!
+          sleep 20
+          kill -0 $pid && echo "still running after 20s"
+          screencapture -x shots/otto.png || true
+          kill $pid
+
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: macos-startup
+          path: shots
+          if-no-files-found: ignore
